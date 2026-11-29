@@ -11,6 +11,8 @@ export function registerSchipBurgerMenu({
     isApplied,
     getRollDetails,
     apply,
+    beforeTrigger = null,
+    onExecuted = null,
 }) {
     const pendingDialogs = new WeakSet();
     const blockedDialogs = new WeakSet();
@@ -46,20 +48,26 @@ export function registerSchipBurgerMenu({
 
                         pendingDialogs.add(dialog);
                         try {
+                            const prepared = beforeTrigger ? await beforeTrigger(this, dialogState) : undefined;
+                            if (prepared === null) return;
+
                             const result = await triggerStandaloneSpecialSchip({
                                 actor,
                                 key,
                                 actionLabel: _loc(labelKey),
-                                rollDetails: getRollDetails(dialogState),
+                                rollDetails: getRollDetails(dialogState, prepared),
                             });
 
                             if (result.blocked) {
                                 blockedDialogs.add(dialog);
                                 return;
                             }
-                            if (!result.executed || !dialog.rendered) return;
+                            if (!result.executed) return;
 
-                            await apply(this, dialogState);
+                            if (onExecuted) await onExecuted(this, dialogState, prepared);
+                            if (!dialog.rendered) return;
+
+                            await apply(this, dialogState, prepared);
                         } finally {
                             pendingDialogs.delete(dialog);
                         }
