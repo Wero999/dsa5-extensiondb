@@ -4,6 +4,7 @@ import { promptAvesCheat, promptAvesReroll, promptAvesDamageReroll, promptReroll
 import { extractDamageDice, getEligibleCompanions } from './fate-context.js';
 import { applyRegenBlessing, applyDemonSchipRegen } from './fate-effects.js';
 import { notifyHeroSchipSpent } from './master-schip-automation.js';
+import SchipAssignment from './schip-assignment.js';
 
 const { renderTemplate } = foundry.applications.handlebars;
 
@@ -13,16 +14,32 @@ const REGEN_STAT_MAP = {
     KaP: { label: 'karmaenergy', color: 'in' },
 };
 
+async function rerenderRollCard(message, data, cardOptions) {
+    const testData = foundry.utils.deepClone(data.postData);
+    testData.preData = foundry.utils.deepClone(data.preData);
+    testData.preData.situationalModifiers ??= [];
+
+    const options = {
+        ...cardOptions,
+        template: cardOptions?.template || data.template,
+        messageMode: cardOptions?.messageMode || data.messageMode,
+        title: cardOptions?.title || data.title,
+        speaker: cardOptions?.speaker || message.speaker,
+        user: message.author?.id ?? message.author,
+    };
+
+    return DiceDSA5.renderRollCard(options, testData, message);
+}
+
 // Götter-/Dämonen-Schip Kernlogik (gemeinsam für Unified Fate GUI & Burger-Menü-Schips)
 
 export function isBlockedFromGodSchips(actor, key) {
     if (!DSA5GodsMenuConfig.isGod(key) || key === 'Namenloser') return false;
 
-    const hasDemonMark = actor.items.some((i) => i.type === 'demonmark');
-    const hasNamelessTradition = actor.items.some((i) => i.name === _loc('LocalizedIDs.traditionNameless'));
-    if (!hasDemonMark && !hasNamelessTradition) return false;
+    const { demonPact, namelessCult } = SchipAssignment.blocksGodSchips(actor);
+    if (!demonPact && !namelessCult) return false;
 
-    const locKey = hasDemonMark ? 'DSAError.demonPactNoGodSchips' : 'DSAError.namelessCultistNoGodSchips';
+    const locKey = demonPact ? 'DSAError.demonPactNoGodSchips' : 'DSAError.namelessCultistNoGodSchips';
     ui.notifications.error(_loc(locKey, { name: actor.name }));
     return true;
 }
@@ -52,15 +69,15 @@ async function resolveSpecialSymbolOutcome(actor, key, d1, d2, isGod, isPhexStan
                 };
             }
             {
-                const chosen = await promptSchipSwap(actor, key, isGod);
-                const schipToConsume = chosen ?? { pool: 'special', key };
+                const schipToConsume = await promptSchipSwap(actor, key, isGod);
+                if (schipToConsume === null) return null;
                 return {
                     executeEffect: true,
                     schipToConsume,
-                    resultColor: chosen ? 'darkblue' : 'black',
-                    resultTitle: _loc(chosen ? 'GodsMenu.FateTab.SpecialRollFlexibleTitle' : 'GodsMenu.FateTab.SpecialRollNormalTitle'),
-                    resultDesc: _loc(chosen ? 'GodsMenu.FateTab.SpecialRollFlexibleDesc' : 'GodsMenu.FateTab.SpecialRollNormalDesc'),
-                    resultTooltip: chosen ? 'GodsMenu.SchipRules.Dice3' : 'GodsMenu.SchipRules.Dice5',
+                    resultColor: 'darkblue',
+                    resultTitle: _loc('GodsMenu.FateTab.SpecialRollFlexibleTitle'),
+                    resultDesc: _loc('GodsMenu.FateTab.SpecialRollFlexibleDesc'),
+                    resultTooltip: 'GodsMenu.SchipRules.Dice3',
                 };
             }
         case '01':
@@ -122,6 +139,10 @@ export async function rollSpecialSchipSymbols({ actor, key, isCheat = false, isP
     if (!isGod) await applyDemonSchipRegen(actor);
 
     const outcome = await resolveSpecialSymbolOutcome(actor, key, d1, d2, isGod, isPhexStandard);
+    if (outcome === null) {
+        ui.notifications.warn(_loc('GodsMenu.FateTab.ActionCancelled'));
+        return null;
+    }
 
     const die1Tooltip = _loc(isGod ? 'GodsMenu.GodSymbol' : 'GodsMenu.DemonSymbol');
     const die2Tooltip = _loc(isGod ? 'GodsMenu.KhaSymbol' : 'GodsMenu.StarWallSymbol');
@@ -173,8 +194,8 @@ export async function buildFateChatContent({
 
     switch (displayPool) {
         case 'personal': {
-            const max = actor.system.status.fatePoints.current || 0;
-            const available = Math.max(0, (actor.system.status.fatePoints.value || 0) - consumedMod);
+            const { current, max } = DSA5GodsMenuConfig.getPersonalSchip(actor);
+            const available = Math.max(0, current - consumedMod);
             tooltip = _loc('CHATFATE.PointsRemaining');
             schips = DSA5GodsMenuConfig.buildSchipDots(max, available, (_isFull, _i, css) => ({ cssClass: css, style: '' }));
             break;
@@ -182,7 +203,7 @@ export async function buildFateChatContent({
         case 'group': {
             const { current, max } = DSA5GodsMenuConfig.getSchipSetting('groupschips');
             tooltip = _loc('CHATFATE.GroupPointsRemaining');
-            schips = DSA5GodsMenuConfig.buildSchipDots(max, Math.max(0, current - consumedMod), (_isFull, _i, css) => ({ cssClass: css, style: '' }));
+            schips = DSA5GodsMenuConfig.buildSchipDots(max || current, Math.max(0, current - consumedMod), (_isFull, _i, css) => ({ cssClass: css, style: '' }));
             break;
         }
         case 'special': {
@@ -200,7 +221,7 @@ export async function buildFateChatContent({
             tooltip = _loc('GodsMenu.FateTab.MasterPointsRemaining');
             actorName = _loc('Gamemaster');
             if (!blocked) actionText = _loc('GodsMenu.FateTab.MasterUsesPointFor');
-            schips = DSA5GodsMenuConfig.buildMasterSchipDots(max, Math.max(0, current - consumedMod), { background: true });
+            schips = DSA5GodsMenuConfig.buildMasterSchipDots(max || current, Math.max(0, current - consumedMod), { background: true });
             break;
         }
     }
@@ -217,6 +238,40 @@ export async function buildFateChatContent({
     });
 }
 
+export async function finalizeSchipUsage({
+    actor,
+    actionLabel,
+    rollDetails = '',
+    specialRollHtml = '',
+    schipToConsume = null,
+    fallbackPool = 'special',
+    fallbackKey = null,
+    blocked = false,
+}) {
+    const effectiveConsume = blocked ? null : schipToConsume;
+    const displayPool = effectiveConsume ? effectiveConsume.pool : fallbackPool;
+    const displayKey = effectiveConsume ? effectiveConsume.key : fallbackKey;
+    const isConsumed = effectiveConsume !== null;
+    const consumedAmount = isConsumed ? (effectiveConsume.amount || 1) : 0;
+
+    const chatContent = await buildFateChatContent({
+        actor,
+        actionLabel,
+        rollDetails: blocked ? '' : rollDetails,
+        specialRollHtml,
+        displayPool,
+        displayKey,
+        isConsumed,
+        consumedAmount,
+        blocked,
+    });
+    await ChatMessage.create(DSA5_Utility.chatDataSetup(chatContent));
+
+    if (effectiveConsume) {
+        await consumeSchip(actor, effectiveConsume);
+    }
+}
+
 export async function triggerStandaloneSpecialSchip({ actor, key, actionLabel, rollDetails = '' }) {
     if (DSA5GodsMenuConfig.getSpecialSchip(actor, key).current <= 0) {
         ui.notifications.error(_loc('DSAError.specialSchipEmpty'));
@@ -231,39 +286,18 @@ export async function triggerStandaloneSpecialSchip({ actor, key, actionLabel, r
 
     const { executeEffect, schipToConsume, specialRollHtml } = symbolResult;
 
-    if (!executeEffect) {
-        const chatContent = await buildFateChatContent({
-            actor,
-            actionLabel,
-            specialRollHtml,
-            displayPool: 'special',
-            displayKey: key,
-            isConsumed: false,
-            consumedAmount: 0,
-            blocked: true,
-        });
-        await ChatMessage.create(DSA5_Utility.chatDataSetup(chatContent));
-        return { executed: false, blocked: true };
-    }
-
-    const finalPool = schipToConsume ? schipToConsume.pool : 'special';
-    const finalKey = schipToConsume ? schipToConsume.key : key;
-    const isConsumed = schipToConsume !== null;
-    const consumedAmount = schipToConsume?.amount || 1;
-
-    const chatContent = await buildFateChatContent({
+    await finalizeSchipUsage({
         actor,
         actionLabel,
         rollDetails,
         specialRollHtml,
-        displayPool: finalPool,
-        displayKey: finalKey,
-        isConsumed,
-        consumedAmount,
+        schipToConsume,
+        fallbackPool: 'special',
+        fallbackKey: key,
+        blocked: !executeEffect,
     });
-    await ChatMessage.create(DSA5_Utility.chatDataSetup(chatContent));
-    await consumeSchip(actor, schipToConsume);
 
+    if (!executeEffect) return { executed: false, blocked: true };
     return { executed: true, blocked: false, schipToConsume };
 }
 
@@ -276,16 +310,13 @@ export async function triggerStandaloneMasterSchip({ actor, actionLabel, rollDet
         return { executed: false };
     }
 
-    const chatContent = await buildFateChatContent({
+    await finalizeSchipUsage({
         actor,
         actionLabel,
         rollDetails,
-        displayPool: 'master',
-        isConsumed: true,
-        consumedAmount: amount,
+        schipToConsume: { pool: 'master', amount },
+        fallbackPool: 'master',
     });
-    await ChatMessage.create(DSA5_Utility.chatDataSetup(chatContent));
-    await consumeSchip(actor, { pool: 'master', amount });
 
     return { executed: true };
 }
@@ -375,8 +406,8 @@ export async function processReroll(diceIndices, testData, postData, rollContext
             const attr = charData.char || 'd20';
             return {
                 rollIndex,
-                original: charData.res ?? term.results[0].result,
-                faces: term.faces,
+                original: charData.res ?? term?.results?.[0]?.result ?? 1,
+                faces: term?.faces || 20,
                 attr,
                 cssClass: charData.suc ? 'suc' : (charData.suc === false ? 'fail' : ''),
                 tooltip: charData.tar ? `${_loc(`CHARAbbrev.${attr.toUpperCase()}`)} vs ${charData.tar}` : '',
@@ -412,7 +443,7 @@ export async function executeReroll(app, data, newTestData, isCheat, isMasterRer
     );
     if (!rerollData) return null;
 
-    if (data.postData.characteristics) {
+    if (data.postData?.characteristics) {
         rerollData.changes.forEach((c) => {
             const charObj = data.postData.characteristics[c.index];
             if (charObj) {
@@ -543,7 +574,6 @@ export async function executeAddQS(app, newTestData, cardOptions, avesDouble) {
         ? 2
         : 1;
 
-    DSA5_Utility.clearUserTargets();
     cardOptions.fatePointAddQSUsed = true;
     newTestData.qualityStep = (Number(newTestData.qualityStep) || 0) + qsToAdd;
 
@@ -560,7 +590,6 @@ export async function executeXeledonSubQS(data, newTestData, cardOptions) {
     const existingQS = Number(newTestData.qualityStep) || 0;
     const overshoot = Math.max(0, rawFpQS + existingQS - currentQS);
 
-    DSA5_Utility.clearUserTargets();
     cardOptions.fatePointAddQSUsed = true;
     newTestData.qualityStep = existingQS - 1 - overshoot;
 
@@ -573,7 +602,7 @@ export async function executeXeledonSubQS(data, newTestData, cardOptions) {
 
 // Fieser Schaden
 
-export async function executeFieserSchaden(app, data, newTestData, isCheat) {
+export async function executeFieserSchaden(_app, data, newTestData, isCheat) {
     const origDamageData = data.postData.damageRoll || data.preData.damageRoll;
     const originalRoll = DiceDSA5.fromRollData(origDamageData);
     if (!originalRoll?.terms) return null;
@@ -626,21 +655,24 @@ export async function executeFieserSchaden(app, data, newTestData, isCheat) {
 // Gescheiterter Angriff
 
 export async function executeGescheitert(app, data, cardOptions) {
-    const successLvl = data.postData.successLevel ?? 0;
-    const isCrit = successLvl > 2 || data.postData.critical;
-    const cost = isCrit ? 3 : 2;
+    const cost = DSA5GodsMenuConfig.isCriticalSuccess(data.postData) ? 3 : 2;
+    const failureText = _loc('Failure');
 
     data.postData.successLevel = -1;
     data.postData.success = false;
     data.postData.critical = false;
-    data.postData.description = _loc('Failure');
+    data.postData.description = failureText;
     data.postData.halfDefense = false;
-    data.postData.characteristics?.forEach((c) => { c.success = false; });
+    if (data.postData.result) {
+        data.postData.result.successLevel = -1;
+        data.postData.result.success = false;
+        data.postData.result.critical = false;
+        data.postData.result.description = failureText;
+    }
+    data.postData.characteristics?.forEach((c) => { c.suc = false; c.success = false; });
+    data.postData.result?.characteristics?.forEach((c) => { c.suc = false; c.success = false; });
 
-    const renderData = { testData: data.postData, preData: data.preData, hideData: data.hideData, hideDamage: data.hideDamage };
-    const html = await renderTemplate(data.template, renderData);
-    await app.message.update({ content: html, 'flags.data': data });
-
+    await rerenderRollCard(app.message, data, cardOptions);
     cardOptions.skipNativePostFunction = true;
 
     return {
@@ -691,7 +723,47 @@ export async function executeImprove(app, data, newTestData, isCheat, cardOption
     return { chatActionLabel, flagsToUpdate, specialRollsText };
 }
 
-// Regeneration wiederholen (Meisterschip)
+// Erzdämonen-Auto-Crit (Nagrach FK / Belhalhar AT)
+
+export async function executeForcedCrit(_app, data, newTestData, key) {
+    const cfg = DSA5GodsMenuConfig.AUTO_CRIT_SCHIPS[key];
+    if (!cfg) return null;
+
+    if (newTestData.roll) {
+        newTestData.roll = DiceDSA5.fromRollData(newTestData.roll) || newTestData.roll;
+    }
+
+    const rawDamageRoll = data.postData.damageRoll || newTestData.damageRoll;
+    if (rawDamageRoll) {
+        newTestData.damageRoll = DiceDSA5.fromRollData(rawDamageRoll) || rawDamageRoll;
+    }
+
+    const attackChars = (Array.isArray(data.postData?.characteristics) ? data.postData.characteristics : [])
+        .filter((c) => c.char !== 'damage' && c.char !== 'discarded');
+
+    newTestData.forcedCrit = key;
+    newTestData.forcedCritOrigRoll = {
+        res: attackChars[0]?.res ?? newTestData.roll?.total ?? newTestData.roll?._total,
+        characteristics: foundry.utils.deepClone(attackChars),
+    };
+    newTestData.fateUsed = true;
+    newTestData.extra = {
+        ...newTestData.extra,
+        options: {
+            ...newTestData.extra?.options,
+            skipDiceSoNice: true,
+        },
+    };
+
+    return {
+        chatActionLabel: `${_loc('GodsMenu.FateTab.SpecialSchipAction')} [${DSA5GodsMenuConfig.schipName(key)}]`,
+        chatRollDetails: `<p><b>${_loc('CriticalSuccess')}</b>: ${_loc(cfg.chatDetailKey)}</p>`,
+        flagsToUpdate: [],
+        specialRollsText: [],
+    };
+}
+
+// Regeneration wiederholen (Meisterschip, zweites Ergebnis bindend)
 
 export async function executeMasterRegen(app, data, isCheat, cardOptions) {
     const idx = app.selectedForMasterRegen;
@@ -700,15 +772,12 @@ export async function executeMasterRegen(app, data, isCheat, cardOptions) {
         return null;
     }
 
-    const tpl = document.createElement('template');
-    tpl.innerHTML = app.message.content;
-    const span = tpl.content.querySelectorAll('.roll-result span.d6')[idx];
-    if (!span) return null;
-
-    const oldVal = parseInt(span.textContent, 10);
-    const attr = span.getAttribute('class')?.match(/die-(LeP|AsP|KaP)/)?.[1];
+    const charEntry = data.postData?.characteristics?.[idx];
+    const attr = charEntry?.char;
     const statCfg = REGEN_STAT_MAP[attr];
-    if (!statCfg) return null;
+    if (!charEntry || !statCfg) return null;
+
+    const oldVal = Number(charEntry.res);
 
     let reroll = await new Roll('1d6').evaluate();
     if (!isCheat) {
@@ -723,7 +792,7 @@ export async function executeMasterRegen(app, data, isCheat, cardOptions) {
             faces: 6,
             attr,
             cssClass: 'fail',
-            tooltip: span.getAttribute('data-tooltip') || _loc(statCfg.label),
+            tooltip: _loc(statCfg.label),
         }]);
         if (!cheatResults) {
             ui.notifications.warn(_loc('GodsMenu.FateTab.ActionCancelled'));
@@ -740,29 +809,19 @@ export async function executeMasterRegen(app, data, isCheat, cardOptions) {
         game.dsa5.apps.DiceSoNiceCustomization.getAttributeConfiguration(statCfg.color),
     );
 
-    const diff = newVal - oldVal;
-    span.textContent = String(newVal);
-
-    const updates = {};
-    if (diff !== 0) {
-        const catString = _loc(statCfg.label);
-        const newStatVal = Math.max(0, (Number(data.postData[attr]) || 0) + diff);
-        updates[`flags.data.postData.${attr}`] = newStatVal;
-
-        const input = tpl.content.querySelector(`input.roll-edit[data-tooltip="${CSS.escape(catString)}"]`);
-        if (input) {
-            input.value = String(newStatVal);
-            input.setAttribute('value', String(newStatVal));
-        }
-        tpl.content.querySelectorAll('.card-content').forEach((el) => {
-            if (el.innerHTML.includes(`<b>${catString}</b>:`)) {
-                el.innerHTML = `\n        <b>${catString}</b>: ${newStatVal}\n    `;
-            }
-        });
+    charEntry.res = newVal;
+    const rollTerm = data.preData?.roll?.terms?.[idx * 2];
+    if (rollTerm?.results?.[0]) {
+        rollTerm.results[0].result = newVal;
     }
-    updates.content = tpl.innerHTML;
 
-    await app.message.update(updates);
+    const diff = newVal - oldVal;
+    if (diff !== 0) {
+        const factor = Number(data.preData?.regenerationFactor ?? 1);
+        data.postData[attr] = Math.max(0, Math.round((Number(data.postData[attr]) || 0) + diff * factor));
+    }
+
+    await rerenderRollCard(app.message, data, cardOptions);
     cardOptions.skipNativePostFunction = true;
 
     const changeHtml = FateRolls.formatDieChange(oldVal, newVal, { char: attr, faces: 6 }).html;
@@ -773,7 +832,7 @@ export async function executeMasterRegen(app, data, isCheat, cardOptions) {
     };
 }
 
-// Regenerationsverbesserung Mada / Travia): Vorbereitung
+// Regenerations-Segen auf Probenaufforderung (Mada / Travia): Vorbereitung vor dem 2W6-Wurf
 
 export async function prepareRegenBlessing(app, key) {
     const cfg = REGEN_BLESSING_CONFIG[key];
@@ -783,7 +842,7 @@ export async function prepareRegenBlessing(app, key) {
         ui.notifications.warn(_loc('GodsMenu.FateTab.GodsRegenDistributeFinalized'));
         return null;
     }
-    if ((app.message.flags?.data?.fateSpecialUsed || []).includes(key)) {
+    if (DSA5GodsMenuConfig.hasUsedSpecialSchip(app.message.flags?.data, key)) {
         ui.notifications.warn(_loc('GodsMenu.FateTab.GodsRegenDistributeAlreadyUsed'));
         return null;
     }
@@ -806,7 +865,7 @@ export async function prepareRegenBlessing(app, key) {
     return allocations;
 }
 
-// Regenerationsverbesserung Mada / Travia):  Anwendung
+// Regenerations-Segen auf Probenaufforderung (Mada / Travia): Anwendung nach dem 2W6-Wurf
 
 export async function executeRegenBlessing(app, key, allocations, cardOptions) {
     const cfg = REGEN_BLESSING_CONFIG[key];
@@ -850,6 +909,7 @@ export async function consumeSchip(actor, schipToConsume) {
             }
             break;
         case 'special': {
+            if (!schipToConsume.key) break;
             const { current } = DSA5GodsMenuConfig.getSpecialSchip(actor, schipToConsume.key);
             await actor.update({ [`flags.dsa5.specialPoints.${schipToConsume.key}.current`]: Math.max(0, current - amount) });
             break;
