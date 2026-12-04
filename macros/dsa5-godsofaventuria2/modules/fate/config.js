@@ -32,6 +32,16 @@ export const REGEN_BLESSING_CONFIG = {
 export const DSA5GodsMenuConfig = {
     MODULE_ID,
     SOCKET,
+    AUTO_CRIT_SCHIPS: {
+        Nagrach: {
+            attackKind: 'ranged',
+            chatDetailKey: 'GodsMenu.FateTab.NagrachCritChatDetail',
+        },
+        Belhalhar: {
+            attackKind: 'melee',
+            chatDetailKey: 'GodsMenu.FateTab.BelhalharCritChatDetail',
+        },
+    },
     templatePath(relativePath) {
         return `modules/${MODULE_ID}/templates/${relativePath}`;
     },
@@ -58,6 +68,14 @@ export const DSA5GodsMenuConfig = {
     async setSchipSetting(key, current, max) {
         await game.settings.set('dsa5', key, `${Math.max(0, current)}/${Math.max(0, max)}`);
     },
+    getPersonalSchip(actor) {
+        const fp = actor?.system?.status?.fatePoints;
+        const baseMax = Number(fp?.current ?? fp?.max) || 0;
+        const modifier = Number(fp?.modifier) || 0;
+        const max = Math.max(0, baseMax + modifier);
+        const current = Math.max(0, Number(fp?.value) || 0);
+        return { current, max };
+    },
     getSpecialSchip(actor, key) {
         const sData = foundry.utils.getProperty(actor, `flags.dsa5.specialPoints.${key}`);
         return {
@@ -68,6 +86,19 @@ export const DSA5GodsMenuConfig = {
     hasAnySpecialSchip(actor) {
         const specialPoints = foundry.utils.getProperty(actor, 'flags.dsa5.specialPoints');
         return !!specialPoints && Object.values(specialPoints).some((p) => (Number(p?.current) || 0) > 0);
+    },
+    hasUsedSpecialSchip(data, key) {
+        return Array.isArray(data?.fateSpecialUsed) && data.fateSpecialUsed.includes(key);
+    },
+    getConditionLevel(effect) {
+        return Number(effect?.system?.condition?.value || effect?.getFlag?.('dsa5', 'value') || 1);
+    },
+    isRegenerationRoll(data) {
+        return (data?.postData?.rollType || data?.preData?.source?.type) === 'regenerate';
+    },
+    isCriticalSuccess(postData) {
+        const successLevel = Number(postData?.successLevel ?? postData?.result?.successLevel) || 0;
+        return successLevel > 2 || !!postData?.critical || !!postData?.result?.critical;
     },
     buildSchipDots(total, available, buildExtra = null) {
         return Array.from({ length: Math.max(0, total) }, (_, i) => {
