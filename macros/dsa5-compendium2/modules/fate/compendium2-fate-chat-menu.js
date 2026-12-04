@@ -1,5 +1,4 @@
-import { DSA5_Utility } from './dsa5-api.js';
-import { getRegenFateStatus } from './compendium2-fate-context.js';
+import { getRegenFateStatus, hasAnyUsableRegenSchip } from './compendium2-fate-context.js';
 
 Hooks.on('dsa5.fateContextOptions', (fateOptions) => {
     const useSchip = fateOptions.find((option) => option.label === 'CHATCONTEXT.UseSchip');
@@ -10,13 +9,15 @@ Hooks.on('dsa5.fateContextOptions', (fateOptions) => {
 });
 
 function canUseRegenSchip(li) {
-    const el = li.length ? li[0] : li;
-    const message = game.messages.get(el.dataset?.messageId);
+    const el = li?.[0] ?? li;
+    const message = el?.dataset?.messageId ? game.messages.get(el.dataset.messageId) : null;
     if (!message?.flags?.data?.preData) return false;
 
-    const actor = DSA5_Utility.getSpeaker(message.speaker);
+    const actor = ChatMessage.getSpeakerActor(message.speaker);
     if (!actor || !(actor.isOwner || game.user.isGM)) return false;
 
     const status = getRegenFateStatus(actor, message.flags.data);
-    return status.isRegen && (status.heilkraftAvailable > 0 || status.canReroll);
+    if (!status.isRegen || (status.heilkraftAvailable <= 0 && !status.canReroll)) return false;
+
+    return hasAnyUsableRegenSchip(actor);
 }
