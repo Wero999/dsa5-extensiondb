@@ -26,6 +26,15 @@ if (!actor.hasCondition("surprised")) {
     return;
 }
 
+const TAB_ID = "macroAbility";
+const abilityName = (typeof item !== "undefined" ? item?.name : null) || dict.fallbackTitle;
+const macroKey = `${actor.id}:${(typeof item !== "undefined" ? item?.id : null) || TAB_ID}`;
+const messageMode = typeof args !== "undefined" ? args?.messageMode : undefined;
+
+for (const inst of foundry.applications?.instances?.values?.() ?? []) {
+    if (inst?._abilityMacroKey === macroKey) return inst.bringToFront();
+}
+
 const { apps, concerns } = globalThis.dsa5;
 const { DSA5_Utility, UnifiedFateDSA5 } = apps;
 const { FateRolls } = concerns.Actor;
@@ -35,30 +44,53 @@ Hooks.callAll("dsa5.getFateSpendApp", registry);
 const BaseClass = registry.AppClass;
 const supportsSpecial = BaseClass !== UnifiedFateDSA5;
 
+const getPersonalSchips = (targetActor) => {
+    const fp = targetActor?.system?.status?.fatePoints;
+    const baseMax = Number(fp?.current ?? fp?.max) || 0;
+    const modifier = Number(fp?.modifier) || 0;
+    return {
+        current: Math.max(0, Number(fp?.value) || 0),
+        max: Math.max(0, baseMax + modifier),
+    };
+};
+
 const getGroupSchips = () => {
-    const [current = 0, max = 0] = (game.settings.get("dsa5", "groupschips") || "0/0").split("/").map(Number);
-    return { current, max };
+    try {
+        const [current = 0, max = 0] = (game.settings.get("dsa5", "groupschips") || "0/0").split("/").map(Number);
+        return {
+            current: Number.isFinite(current) ? Math.max(0, current) : 0,
+            max: Number.isFinite(max) ? Math.max(0, max) : 0,
+        };
+    } catch {
+        return { current: 0, max: 0 };
+    }
+};
+
+const isGroupMember = (targetActor) => {
+    const partyUuid = game.settings.get("dsa5", "primaryParty");
+    const group = (partyUuid ? fromUuidSync(partyUuid) : null) || game.actors.find((a) => a.type === "group");
+    return Object.values(group?.system?.members ?? {}).some((m) => m.uuid === targetActor.uuid);
+};
+
+const getFirstAvailableSpecialKey = (targetActor) => {
+    const special = foundry.utils.getProperty(targetActor, "flags.dsa5.specialPoints");
+    if (!special) return null;
+    for (const [key, data] of Object.entries(special)) {
+        if ((Number(data?.current) || 0) > 0) return key;
+    }
+    return null;
 };
 
 const hasUsableSchip = () => {
-    if ((actor.system?.status?.fatePoints?.value || 0) > 0) return true;
-    if (getGroupSchips().current > 0) {
-        const partyUuid = game.settings.get("dsa5", "primaryParty");
-        const group = (partyUuid ? fromUuidSync(partyUuid) : null) || game.actors.find((a) => a.type === "group");
-        if (Object.values(group?.system?.members ?? {}).some((m) => m.uuid === actor.uuid)) return true;
-    }
-    if (!supportsSpecial) return false;
-    const special = foundry.utils.getProperty(actor, "flags.dsa5.specialPoints");
-    return !!special && Object.values(special).some((p) => (Number(p?.current) || 0) > 0);
+    if (getPersonalSchips(actor).current > 0) return true;
+    if (getGroupSchips().current > 0 && isGroupMember(actor)) return true;
+    return supportsSpecial && !!getFirstAvailableSpecialKey(actor);
 };
 
 if (!hasUsableSchip()) {
     ui.notifications.warn(dict.notEnoughSchips(actor.name));
     return;
 }
-
-const TAB_ID = "macroAbility";
-const abilityName = item?.name || dict.fallbackTitle;
 
 const virtualMessage = {
     id: null,
@@ -70,7 +102,7 @@ const virtualMessage = {
         dsa5: {},
         img: { src: actor.img },
         data: {
-            messageMode: args?.messageMode || game.settings.get("core", "messageMode"),
+            messageMode: messageMode || game.settings.get("core", "messageMode"),
             preData: { source: { name: "", type: "specialability" } },
             postData: { successLevel: 0 },
         },
@@ -80,15 +112,31 @@ const virtualMessage = {
 
 class AbilityFateApp extends BaseClass {
     isStandardFateTab = false;
+    _abilityMacroKey = macroKey;
     #isHandlingConfirm = false;
 
     constructor(message, targetActor) {
         super(message, targetActor);
         this.tabGroups.sheet = TAB_ID;
+
+        if (getPersonalSchips(targetActor).current > 0) {
+            this.selectedPool = "personal";
+        } else if (getGroupSchips().current > 0 && isGroupMember(targetActor)) {
+            this.selectedPool = "group";
+        } else if (supportsSpecial) {
+            const specialKey = getFirstAvailableSpecialKey(targetActor);
+            if (specialKey) {
+                this.selectedPool = "special";
+                this.selectedSpecialKey = specialKey;
+            }
+        }
     }
 
     _canSelectPool(pool, key) {
-        return pool !== "master" && super._canSelectPool(pool, key);
+        if (pool === "master") return false;
+        return typeof super._canSelectPool === "function"
+            ? super._canSelectPool(pool, key)
+            : ["personal", "group"].includes(pool);
     }
 
     _validateDieSelection() {
@@ -96,6 +144,11 @@ class AbilityFateApp extends BaseClass {
     }
 
     async _buildFateContext(baseContext) {
+        if (this.selectedPool === "master") this.selectedPool = "personal";
+        if (this.selectedPool === "special" && !this.selectedSpecialKey) {
+            this.selectedSpecialKey = getFirstAvailableSpecialKey(this.dsaActor);
+        }
+
         const context = await super._buildFateContext(baseContext);
         this.tabGroups.sheet = TAB_ID;
 
@@ -122,6 +175,7 @@ class AbilityFateApp extends BaseClass {
             masterSchips: [],
             isMasterPool: false,
             activeSpecialTab: null,
+            autoCritTab: null,
             activeSpecialTabs: [],
             xeledonTabs: {},
             regenBlessingTabs: [],
@@ -185,6 +239,11 @@ class AbilityFateApp extends BaseClass {
         if (this.#isHandlingConfirm) return;
         this.#isHandlingConfirm = true;
 
+        const lockedButtons = Array.from(
+            this.element?.querySelectorAll('button[data-action="confirm"], button[data-action="cheat"]') ?? [],
+        ).filter((btn) => !btn.disabled);
+        lockedButtons.forEach((btn) => { btn.disabled = true; });
+
         try {
             if (!this._validateSelectedPool()) return;
             if (!this.dsaActor.hasCondition("surprised")) {
@@ -194,9 +253,9 @@ class AbilityFateApp extends BaseClass {
 
             const pool = this.selectedPool;
             const isPersonal = pool === "personal";
-            const { current: grpCur, max: grpMax } = isPersonal ? {} : getGroupSchips();
-            const max = isPersonal ? (this.dsaActor.system.status.fatePoints.current || 0) : grpMax;
-            const available = Math.max(0, (isPersonal ? (this.dsaActor.system.status.fatePoints.value || 0) : grpCur) - 1);
+            const schips = isPersonal ? getPersonalSchips(this.dsaActor) : getGroupSchips();
+            const max = isPersonal ? schips.max : (schips.max || schips.current);
+            const available = Math.max(0, schips.current - 1);
             const dots = Array.from({ length: Math.max(0, max) }, (_, i) => `<span class="schip tiny ${i < available ? "fullSchip" : "emptySchip"}"></span>`).join("");
 
             await this.dsaActor.removeCondition("surprised");
@@ -207,7 +266,7 @@ class AbilityFateApp extends BaseClass {
                     <p class="center">${dict.chatMessage(foundry.utils.escapeHTML(this.dsaActor.name), foundry.utils.escapeHTML(abilityName))}</p>
                     <div class="row-section center" data-tooltip="${_loc(isPersonal ? "CHATFATE.PointsRemaining" : "CHATFATE.GroupPointsRemaining")}">${dots}</div>
                 </div></div>`;
-            await ChatMessage.create(DSA5_Utility.chatDataSetup(chatContent, args?.messageMode));
+            await ChatMessage.create(DSA5_Utility.chatDataSetup(chatContent, messageMode));
 
             const source = isPersonal ? FateRolls.SCHIP_SOURCES.PERSONAL : FateRolls.SCHIP_SOURCES.GROUP;
             await FateRolls.reduceSchips(this.dsaActor, source, { tossCoin: false });
@@ -215,6 +274,7 @@ class AbilityFateApp extends BaseClass {
             await this.close();
         } finally {
             this.#isHandlingConfirm = false;
+            if (this.rendered) lockedButtons.forEach((btn) => { btn.disabled = false; });
         }
     }
 }
