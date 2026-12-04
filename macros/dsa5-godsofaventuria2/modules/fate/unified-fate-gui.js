@@ -1,12 +1,13 @@
 import { DSA5GodsMenuConfig } from './config.js';
-import { prepareDemonConditionRemovals, applyDemonConditionRemovals, applyXeledonRollUpdate } from './fate-effects.js';
-import { isBlockedFromGodSchips, rollSpecialSchipSymbols, buildFateChatContent, resolveAvesCoin, executeAvesSecondReroll, executeAvesSecondDamageReroll, executeReroll, executeDamageReroll, executeAddQS, executeXeledonSubQS, executeFieserSchaden, executeGescheitert, executeImprove, executeMasterRegen, prepareRegenBlessing, executeRegenBlessing, consumeSchip } from './fate-actions.js';
+import { prepareDemonConditionRemovals, formatDemonConditionRemovalsHtml, applyDemonConditionRemovals, applyXeledonRollUpdate } from './fate-effects.js';
+import { isBlockedFromGodSchips, rollSpecialSchipSymbols, finalizeSchipUsage, resolveAvesCoin, executeAvesSecondReroll, executeAvesSecondDamageReroll, executeReroll, executeDamageReroll, executeAddQS, executeXeledonSubQS, executeFieserSchaden, executeGescheitert, executeImprove, executeForcedCrit, executeMasterRegen, prepareRegenBlessing, executeRegenBlessing } from './fate-actions.js';
 import { DSA5_Utility, FateRolls, UnifiedFateDSA5 } from './dsa5-api.js';
-import { buildUnifiedFateContext, buildRollRequestFateContext, buildActorPickerFateContext, buildExternalXeledonFateContext, getRegenBlessingActors, getXeledonCandidateActors, getRollCardSwitchActors, FATE_TAB_LABELS, STANDARD_ONLY_SPECIAL_KEYS, isStandardFateTab, parseTabId } from './fate-context.js';
+import { buildUnifiedFateContext, buildRollRequestFateContext, buildActorPickerFateContext, buildExternalXeledonFateContext, getAvailableAutoCritKey, getRegenBlessingActors, getXeledonCandidateActors, getRollCardSwitchActors, FATE_TAB_LABELS, STANDARD_ONLY_SPECIAL_KEYS, isStandardFateTab, parseTabId } from './fate-context.js';
 import './fate-chat-menu.js';
 import { notifyHeroSchipSpent } from './master-schip-automation.js';
 
 const SYNCED_SETTINGS = new Set(['dsa5.groupschips', 'dsa5.masterschips']);
+const CLEAR_TARGET_TABS = new Set(['rerollDamage', 'beistand', 'fieser', 'xeledon_rerollDamage', 'addQS', 'xeledon_addQS']);
 
 function pickInitialActor(actors, { checkControlled = false } = {}) {
     if (actors.length === 1) return actors[0];
@@ -76,6 +77,7 @@ export default class GodsFateDSA5 extends UnifiedFateDSA5 {
             templates: [
                 'systems/dsa5/templates/system/dsatabs.hbs',
                 DSA5GodsMenuConfig.templatePath('fate/header.hbs'),
+                DSA5GodsMenuConfig.templatePath('fate/dice-picker.hbs'),
             ],
         },
     };
@@ -216,6 +218,12 @@ export default class GodsFateDSA5 extends UnifiedFateDSA5 {
         }
         if (this.isRollRequest && target.dataset.pool === 'special' && target.dataset.key) {
             this.tabGroups.sheet = `regenBlessing_${target.dataset.key}`;
+        } else if (
+            target.dataset.pool === 'special'
+            && target.dataset.key
+            && target.dataset.key === getAvailableAutoCritKey(this.dsaActor, this.message)
+        ) {
+            this.tabGroups.sheet = `specialAction_${target.dataset.key}`;
         }
         return super._onSchipButtonClick(target);
     }
@@ -357,7 +365,7 @@ export default class GodsFateDSA5 extends UnifiedFateDSA5 {
         let manualReductions = {};
 
         if (parsedTab.kind === 'xeledon') {
-            if ((this.message.flags?.data?.fateSpecialUsed || []).includes('Xeledon')) {
+            if (DSA5GodsMenuConfig.hasUsedSpecialSchip(this.message.flags?.data, 'Xeledon')) {
                 ui.notifications.warn(_loc('GodsMenu.FateTab.XeledonAlreadyUsed'));
                 return null;
             }
@@ -381,9 +389,83 @@ export default class GodsFateDSA5 extends UnifiedFateDSA5 {
         return { regenAllocations, conditionsToRemove, manualReductions };
     }
 
+    #shouldClearTargets(parsedTab) {
+        return CLEAR_TARGET_TABS.has(this.tabGroups.sheet)
+            || (parsedTab.kind === 'specialAction' && parsedTab.key in DSA5GodsMenuConfig.AUTO_CRIT_SCHIPS);
+    }
+
+    #buildCardOptions(data) {
+        const cardOptions = {
+            flags: { img: { src: this.message.flags.img?.src } },
+            messageMode: data.messageMode || this.message.flags?.dsa5?.rollRequest?.messageMode,
+            speaker: this.message.speaker,
+            template: data.template,
+            title: data.title,
+            user: this.message.author,
+            messageId: this.message.id,
+        };
+
+        for (const prop of ['attackerMessage', 'defenderMessage', 'unopposedStartMessage', 'startMessagesList']) {
+            if (data[prop]) cardOptions[prop] = data[prop];
+        }
+        return cardOptions;
+    }
+
+    #applyRollTargets(originalTargets, shouldClear) {
+        if (shouldClear) {
+            DSA5_Utility.clearUserTargets();
+        } else if (originalTargets?.size) {
+            game.user.targets = originalTargets;
+            game.user.targets.user = game.user;
+        }
+    }
+
+    async #commitRollUpdate({ data, newTestData, cardOptions, updates, isXeledon, isSpecialAction, clearTargets }) {
+        const targetActor = this.targetActor;
+        const needsGMDelegate = isXeledon && !game.user.isGM && (!this.message.isOwner || !targetActor?.isOwner);
+
+        if (needsGMDelegate) {
+            const serializedTestData = foundry.utils.deepClone(newTestData);
+            if (serializedTestData.roll instanceof Roll) serializedTestData.roll = serializedTestData.roll.toJSON();
+            const { user: _ignoredUser, ...delegatedCardOptions } = cardOptions;
+
+            const delegated = await applyXeledonRollUpdate({
+                casterId: this.dsaActor.id,
+                messageId: this.message.id,
+                postFunction: data.postData.postFunction,
+                testData: serializedTestData,
+                cardOptions: delegatedCardOptions,
+                flagUpdates: updates,
+                clearTargets,
+            });
+            if (!delegated?.ok) {
+                ui.notifications.warn(_loc(delegated?.reason === 'alreadyUsed' ? 'GodsMenu.FateTab.XeledonAlreadyUsed' : 'GodsMenu.FateTab.XeledonNoGM'));
+                return false;
+            }
+            return true;
+        }
+
+        if (!cardOptions.skipNativePostFunction) {
+            await (isXeledon ? targetActor : this.dsaActor)[data.postData.postFunction]({ testData: newTestData, cardOptions }, { rerenderMessage: this.message });
+        }
+
+        if ((isSpecialAction || isXeledon) && this.selectedSpecialKey && !DSA5GodsMenuConfig.hasUsedSpecialSchip(data, this.selectedSpecialKey)) {
+            updates['flags.data.fateSpecialUsed'] = [...(data.fateSpecialUsed || []), this.selectedSpecialKey];
+        }
+
+        const updatedMessage = game.messages.get(this.message.id);
+        if (Object.keys(updates).length > 0 && updatedMessage?.isOwner) {
+            await updatedMessage.update(updates);
+        }
+        return true;
+    }
+
     async _executeGodsSheetAction({ data, newTestData, cardOptions, isCheat, avesDouble, schipToConsume, regenAllocations }) {
-        const parsed = parseTabId(this.tabGroups.sheet);
-        const tab = parsed.kind === 'specialAction' || parsed.kind === 'regenBlessing' ? parsed.kind : this.tabGroups.sheet;
+        const sheet = this.tabGroups.sheet || '';
+        if (sheet === 'noOption' || sheet === 'masterPlaceholder') return null;
+
+        const parsed = parseTabId(sheet);
+        const tab = parsed.kind === 'specialAction' || parsed.kind === 'regenBlessing' ? parsed.kind : sheet;
         const flagToUpdate = [];
         let chatActionLabel = '';
         let chatRollDetails = '';
@@ -456,21 +538,34 @@ export default class GodsFateDSA5 extends UnifiedFateDSA5 {
             }
             case 'improve':
             case 'specialAction': {
-                const result = await executeImprove(this, data, newTestData, isCheat, cardOptions);
+                const result = parsed.key && parsed.key in DSA5GodsMenuConfig.AUTO_CRIT_SCHIPS
+                    ? await executeForcedCrit(this, data, newTestData, parsed.key)
+                    : await executeImprove(this, data, newTestData, isCheat, cardOptions);
                 if (!result) return null;
                 chatActionLabel = result.chatActionLabel;
-                flagToUpdate.push(...result.flagsToUpdate);
-                specialRollsText = result.specialRollsText;
+                if (result.chatRollDetails) chatRollDetails = result.chatRollDetails;
+                flagToUpdate.push(...(result.flagsToUpdate || []));
+                specialRollsText = result.specialRollsText || [];
                 break;
             }
             default: {
-                const customRes = await this._executeSheetAction({ data, newTestData, cardOptions, isCheat, avesDouble });
-                if (!customRes) return null;
-                chatActionLabel = customRes.chatActionLabel || _loc(`CHATFATE.${customRes.chatType}`);
-                chatRollDetails = customRes.chatRollDetails || '';
-                if (customRes.flagToUpdate) flagToUpdate.push(...customRes.flagToUpdate);
-                if (schipToConsume && customRes.cost > 1) schipToConsume.amount = customRes.cost;
-                break;
+                const custom = await this._executeSheetAction({ data, newTestData, cardOptions, isCheat, avesDouble });
+                if (!custom) return null;
+
+                const resolvedSchip = custom.skipReduceSchips ? null : (custom.schipToConsume ?? schipToConsume);
+                if (resolvedSchip && custom.cost > 1) resolvedSchip.amount = custom.cost;
+
+                const chatTypeLabel = custom.chatType
+                    ? (game.i18n.has(`CHATFATE.${custom.chatType}`) ? _loc(`CHATFATE.${custom.chatType}`) : _loc(custom.chatType))
+                    : '';
+
+                return {
+                    chatActionLabel: custom.chatActionLabel ?? chatTypeLabel,
+                    chatRollDetails: custom.chatRollDetails || '',
+                    flagToUpdate: [].concat(custom.flagToUpdate || []),
+                    specialRollsText: custom.specialRollsText || [],
+                    schipToConsume: resolvedSchip,
+                };
             }
         }
 
@@ -478,11 +573,12 @@ export default class GodsFateDSA5 extends UnifiedFateDSA5 {
     }
 
     async #onGodsConfirm(_event, _target, isCheat = false) {
-        const data = this.message.flags.data || {};
-        const newTestData = data.preData || {};
-
         if (!this._validateSelectedPool()) return;
         if (!this._validateDieSelection()) return;
+
+        const originalTargets = this.message.flags.data?.originalTargets;
+        const data = foundry.utils.deepClone(this.message.flags.data || {});
+        const newTestData = data.preData || {};
 
         const parsedTab = parseTabId(this.tabGroups.sheet);
         const isSpecialAction = parsedTab.kind === 'specialAction';
@@ -510,17 +606,14 @@ export default class GodsFateDSA5 extends UnifiedFateDSA5 {
         }
 
         if (!executeEffect) {
-            const chatContent = await buildFateChatContent({
+            await finalizeSchipUsage({
                 actor: this.dsaActor,
                 actionLabel: this.#attemptedActionLabel(),
                 specialRollHtml,
-                displayPool: this.selectedPool,
-                displayKey: this.selectedSpecialKey,
-                isConsumed: false,
-                consumedAmount: 0,
+                fallbackPool: this.selectedPool,
+                fallbackKey: this.selectedSpecialKey,
                 blocked: true,
             });
-            await ChatMessage.create(DSA5_Utility.chatDataSetup(chatContent));
             return await this.close();
         }
 
@@ -535,27 +628,9 @@ export default class GodsFateDSA5 extends UnifiedFateDSA5 {
         if (!avesResult) return;
         const { avesDouble, avesCoinHtml } = avesResult;
 
-        const cardOptions = {
-            flags: { img: { src: this.message.flags.img?.src } },
-            messageMode: data.messageMode || this.message.flags?.dsa5?.rollRequest?.messageMode,
-            speaker: this.message.speaker,
-            template: data.template,
-            title: data.title,
-            user: this.message.author,
-            messageId: this.message.id,
-        };
-
-        const isDamageContext = ['rerollDamage', 'beistand', 'fieser', 'xeledon_rerollDamage'].includes(this.tabGroups.sheet);
-        for (const prop of ['attackerMessage', 'defenderMessage', 'unopposedStartMessage', 'startMessagesList']) {
-            if (data[prop]) cardOptions[prop] = data[prop];
-        }
-
-        if (isDamageContext) {
-            DSA5_Utility.clearUserTargets();
-        } else if (data.originalTargets?.size) {
-            game.user.targets = data.originalTargets;
-            game.user.targets.user = game.user;
-        }
+        const cardOptions = this.#buildCardOptions(data);
+        const clearTargets = this.#shouldClearTargets(parsedTab);
+        this.#applyRollTargets(originalTargets, clearTargets);
 
         const actionResult = await this._executeGodsSheetAction({ data, newTestData, cardOptions, isCheat, avesDouble, schipToConsume, regenAllocations });
         if (!actionResult) return;
@@ -566,82 +641,50 @@ export default class GodsFateDSA5 extends UnifiedFateDSA5 {
         const updates = {};
         flagToUpdate.forEach((flag) => { updates[`flags.data.${flag}`] = true; });
 
-        const targetActor = this.targetActor;
-        const needsGMDelegate = isXeledon && !game.user.isGM && (!this.message.isOwner || !targetActor?.isOwner);
-
-        if (needsGMDelegate) {
-            const serializedTestData = foundry.utils.deepClone(newTestData);
-            if (serializedTestData.roll instanceof Roll) serializedTestData.roll = serializedTestData.roll.toJSON();
-            const { user: _ignoredUser, ...delegatedCardOptions } = cardOptions;
-
-            const delegated = await applyXeledonRollUpdate({
-                casterId: this.dsaActor.id,
-                messageId: this.message.id,
-                postFunction: data.postData.postFunction,
-                testData: serializedTestData,
-                cardOptions: delegatedCardOptions,
-                flagUpdates: updates,
-                clearTargets: isDamageContext || this.tabGroups.sheet === 'xeledon_addQS',
-            });
-            if (!delegated?.ok) {
-                ui.notifications.warn(_loc(delegated?.reason === 'alreadyUsed' ? 'GodsMenu.FateTab.XeledonAlreadyUsed' : 'GodsMenu.FateTab.XeledonNoGM'));
-                return await this.close();
-            }
-        } else {
-            if (!cardOptions.skipNativePostFunction) {
-                await (isXeledon ? targetActor : this.dsaActor)[data.postData.postFunction]({ testData: newTestData, cardOptions }, { rerenderMessage: this.message });
-            }
-
-            if ((isSpecialAction || isXeledon) && this.selectedSpecialKey) {
-                const currentSpecials = [...(data.fateSpecialUsed || [])];
-                if (!currentSpecials.includes(this.selectedSpecialKey)) {
-                    currentSpecials.push(this.selectedSpecialKey);
-                    updates['flags.data.fateSpecialUsed'] = currentSpecials;
-                }
-            }
-
-            const updatedMessage = game.messages.get(this.message.id);
-            if (Object.keys(updates).length > 0 && updatedMessage?.isOwner) await updatedMessage.update(updates);
-        }
+        const committed = await this.#commitRollUpdate({
+            data, newTestData, cardOptions, updates, isXeledon, isSpecialAction, clearTargets,
+        });
+        if (!committed) return await this.close();
 
         const updatedMessage = game.messages.get(this.message.id);
         const isSuccessful = updatedMessage?.flags?.data?.postData?.successLevel > 0;
 
-        if (this.isExternalXeledon && targetActor) {
-            chatRollDetails = `<p><b>${_loc('GodsMenu.FateTab.XeledonTarget', { name: foundry.utils.escapeHTML(targetActor.name) })}</b></p>${chatRollDetails}`;
+        if (this.isExternalXeledon && this.targetActor) {
+            chatRollDetails = `<p><b>${_loc('GodsMenu.FateTab.XeledonTarget', { name: foundry.utils.escapeHTML(this.targetActor.name) })}</b></p>${chatRollDetails}`;
         }
-
         if (avesCoinHtml) chatRollDetails += avesCoinHtml;
-
-        if (isSpecialAction) {
-            if (specialRollsText.length > 0) chatRollDetails += FateRolls.formatDieChangesHtml(specialRollsText);
-            if (isSuccessful && flagToUpdate.includes(FateRolls.FLAGS.FATE_ADD_QS)) {
-                chatRollDetails += `<p><b>${_loc('GodsMenu.FateTab.AddQS')}</b>: +2 QS</p>`;
-            }
+        if (specialRollsText.length > 0) chatRollDetails += FateRolls.formatDieChangesHtml(specialRollsText);
+        if (isSpecialAction && isSuccessful && flagToUpdate.includes(FateRolls.FLAGS.FATE_ADD_QS)) {
+            chatRollDetails += `<p><b>${_loc('GodsMenu.FateTab.AddQS')}</b>: +2 QS</p>`;
+        }
+        if (this.selectedPool === 'special' && isSpecialAction) {
+            chatRollDetails += formatDemonConditionRemovalsHtml(this.dsaActor, conditionsToRemove, manualReductions);
         }
 
-        const finalPool = schipToConsume ? schipToConsume.pool : this.selectedPool;
-        const finalKey = schipToConsume ? schipToConsume.key : this.selectedSpecialKey;
-        const chatContent = await buildFateChatContent({
+        await finalizeSchipUsage({
             actor: this.dsaActor,
             actionLabel: chatActionLabel,
             rollDetails: chatRollDetails,
             specialRollHtml,
-            displayPool: finalPool,
-            displayKey: finalKey,
-            isConsumed: schipToConsume !== null,
-            consumedAmount: schipToConsume?.amount || 1,
+            schipToConsume,
+            fallbackPool: this.selectedPool,
+            fallbackKey: this.selectedSpecialKey,
         });
-        await ChatMessage.create(DSA5_Utility.chatDataSetup(chatContent));
-
-        await consumeSchip(this.dsaActor, schipToConsume);
 
         if (this.selectedPool === 'special' && isSpecialAction) {
             await applyDemonConditionRemovals(this.dsaActor, conditionsToRemove, manualReductions);
         }
 
         if (avesDouble) {
-            const avesArgs = { actor: this.dsaActor, message: this.message, data, newTestData, cardOptions, isCheat };
+            const freshData = foundry.utils.deepClone(updatedMessage?.flags?.data || data);
+            const avesArgs = {
+                actor: this.dsaActor,
+                message: updatedMessage || this.message,
+                data: freshData,
+                newTestData: freshData.preData || newTestData,
+                cardOptions,
+                isCheat,
+            };
             if (this.tabGroups.sheet === 'reroll') await executeAvesSecondReroll(avesArgs);
             else if (this.tabGroups.sheet === 'rerollDamage') await executeAvesSecondDamageReroll(avesArgs);
         }
