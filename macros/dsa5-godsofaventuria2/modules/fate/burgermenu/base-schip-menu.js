@@ -1,6 +1,29 @@
 import { DSA5GodsMenuConfig } from '../config.js';
 import { triggerStandaloneSpecialSchip, triggerStandaloneMasterSchip } from '../fate-actions.js';
 
+function registerBurgerMenuHook(hookKey, createMenu) {
+    Hooks.once('setup', () => {
+        const hookRegistry = game.dsa5.dsa5HookRegistry;
+        if (hookRegistry?.has(hookKey)) return;
+
+        hookRegistry?.add(hookKey);
+        const menu = createMenu();
+
+        Hooks.on('dsa5.getRollDialogContextOptions', (dialogState, menuItems) => {
+            if (menu.matches(dialogState)) {
+                menuItems.push(...menu.getBurgerMenuItems(dialogState));
+            }
+        });
+    });
+}
+
+async function applyAndRefresh(rule, apply, dialogState, prepared) {
+    const { dialog } = dialogState;
+    if (!dialog?.rendered) return;
+    await apply(rule, dialogState, prepared);
+    rule.getSituationalModifiersWidget(dialog)?.dispatchChange();
+}
+
 export function registerSchipBurgerMenu({
     hookKey,
     key,
@@ -17,7 +40,7 @@ export function registerSchipBurgerMenu({
     const pendingDialogs = new WeakSet();
     const blockedDialogs = new WeakSet();
 
-    function registerHooks() {
+    registerBurgerMenuHook(hookKey, () => {
         class SchipBurgerMenu extends game.dsa5.api.RollDialogBurgerMenuRule {
             constructor() {
                 super({ abilityNameKey });
@@ -65,9 +88,7 @@ export function registerSchipBurgerMenu({
                             if (!result.executed) return;
 
                             if (onExecuted) await onExecuted(this, dialogState, prepared);
-                            if (!dialog.rendered) return;
-
-                            await apply(this, dialogState, prepared);
+                            await applyAndRefresh(this, apply, dialogState, prepared);
                         } finally {
                             pendingDialogs.delete(dialog);
                         }
@@ -76,21 +97,7 @@ export function registerSchipBurgerMenu({
             }
         }
 
-        const menu = new SchipBurgerMenu();
-
-        Hooks.on('dsa5.getRollDialogContextOptions', (dialogState, menuItems) => {
-            if (menu.matches(dialogState)) {
-                menuItems.push(...menu.getBurgerMenuItems(dialogState));
-            }
-        });
-    }
-
-    Hooks.once('setup', () => {
-        const hookRegistry = game.dsa5.dsa5HookRegistry;
-        if (hookRegistry?.has(hookKey)) return;
-
-        hookRegistry?.add(hookKey);
-        registerHooks();
+        return new SchipBurgerMenu();
     });
 }
 
@@ -106,7 +113,7 @@ export function registerMasterSchipBurgerMenu({
 }) {
     const pendingDialogs = new WeakSet();
 
-    function registerHooks() {
+    registerBurgerMenuHook(hookKey, () => {
         class MasterSchipBurgerMenu extends game.dsa5.api.RollDialogBurgerMenuRule {
             constructor() {
                 super({ abilityNameKey: labelKey });
@@ -140,7 +147,7 @@ export function registerMasterSchipBurgerMenu({
                             });
                             if (!result.executed) return;
 
-                            await apply(this, dialogState);
+                            await applyAndRefresh(this, apply, dialogState);
                         } finally {
                             pendingDialogs.delete(dialog);
                         }
@@ -149,20 +156,6 @@ export function registerMasterSchipBurgerMenu({
             }
         }
 
-        const menu = new MasterSchipBurgerMenu();
-
-        Hooks.on('dsa5.getRollDialogContextOptions', (dialogState, menuItems) => {
-            if (menu.matches(dialogState)) {
-                menuItems.push(...menu.getBurgerMenuItems(dialogState));
-            }
-        });
-    }
-
-    Hooks.once('setup', () => {
-        const hookRegistry = game.dsa5.dsa5HookRegistry;
-        if (hookRegistry?.has(hookKey)) return;
-
-        hookRegistry?.add(hookKey);
-        registerHooks();
+        return new MasterSchipBurgerMenu();
     });
 }
