@@ -14,23 +14,6 @@ const REGEN_STAT_MAP = {
     KaP: { label: 'karmaenergy', color: 'in' },
 };
 
-async function rerenderRollCard(message, data, cardOptions) {
-    const testData = foundry.utils.deepClone(data.postData);
-    testData.preData = foundry.utils.deepClone(data.preData);
-    testData.preData.situationalModifiers ??= [];
-
-    const options = {
-        ...cardOptions,
-        template: cardOptions?.template || data.template,
-        messageMode: cardOptions?.messageMode || data.messageMode,
-        title: cardOptions?.title || data.title,
-        speaker: cardOptions?.speaker || message.speaker,
-        user: message.author?.id ?? message.author,
-    };
-
-    return DiceDSA5.renderRollCard(options, testData, message);
-}
-
 // Götter-/Dämonen-Schip Kernlogik (gemeinsam für Unified Fate GUI & Burger-Menü-Schips)
 
 export function isBlockedFromGodSchips(actor, key) {
@@ -372,13 +355,14 @@ export async function executeAvesSecondReroll({ actor, message, data, newTestDat
 }
 
 export async function executeAvesSecondDamageReroll({ actor, message, data, newTestData, cardOptions, isCheat }) {
-    const damageDice = extractDamageDice(newTestData.damageRoll);
+    const origDamageRoll = data.postData?.damageRoll || newTestData.damageRoll;
+    const damageDice = extractDamageDice(origDamageRoll);
     if (!damageDice.length) return;
 
     const dieIndex = await promptAvesDamageReroll(damageDice);
     if (dieIndex === null) return;
 
-    const rerollResult = await processDamageReroll([dieIndex], newTestData.damageRoll, data.messageMode, isCheat);
+    const rerollResult = await processDamageReroll([dieIndex], origDamageRoll, data.messageMode, isCheat);
     if (!rerollResult) return;
 
     newTestData.damageRoll = rerollResult.damageRoll;
@@ -672,7 +656,15 @@ export async function executeGescheitert(app, data, cardOptions) {
     data.postData.characteristics?.forEach((c) => { c.suc = false; c.success = false; });
     data.postData.result?.characteristics?.forEach((c) => { c.suc = false; c.success = false; });
 
-    await rerenderRollCard(app.message, data, cardOptions);
+    const renderData = {
+        testData: data.postData,
+        preData: data.preData,
+        hideData: data.hideData,
+        hideDamage: data.hideDamage,
+    };
+    const html = await renderTemplate(data.template, renderData);
+    await app.message.update({ content: html, 'flags.data': data });
+
     cardOptions.skipNativePostFunction = true;
 
     return {
@@ -772,12 +764,15 @@ export async function executeMasterRegen(app, data, isCheat, cardOptions) {
         return null;
     }
 
-    const charEntry = data.postData?.characteristics?.[idx];
-    const attr = charEntry?.char;
-    const statCfg = REGEN_STAT_MAP[attr];
-    if (!charEntry || !statCfg) return null;
+    const tpl = document.createElement('template');
+    tpl.innerHTML = app.message.content || '';
+    const span = tpl.content.querySelectorAll('.roll-result span.d6')[idx];
+    if (!span) return null;
 
-    const oldVal = Number(charEntry.res);
+    const oldVal = parseInt(span.textContent, 10) || 0;
+    const attr = span.getAttribute('class')?.match(/die-(LeP|AsP|KaP)/)?.[1];
+    const statCfg = REGEN_STAT_MAP[attr];
+    if (!statCfg) return null;
 
     let reroll = await new Roll('1d6').evaluate();
     if (!isCheat) {
@@ -792,7 +787,7 @@ export async function executeMasterRegen(app, data, isCheat, cardOptions) {
             faces: 6,
             attr,
             cssClass: 'fail',
-            tooltip: _loc(statCfg.label),
+            tooltip: span.getAttribute('data-tooltip') || _loc(statCfg.label),
         }]);
         if (!cheatResults) {
             ui.notifications.warn(_loc('GodsMenu.FateTab.ActionCancelled'));
@@ -809,19 +804,29 @@ export async function executeMasterRegen(app, data, isCheat, cardOptions) {
         game.dsa5.apps.DiceSoNiceCustomization.getAttributeConfiguration(statCfg.color),
     );
 
-    charEntry.res = newVal;
-    const rollTerm = data.preData?.roll?.terms?.[idx * 2];
-    if (rollTerm?.results?.[0]) {
-        rollTerm.results[0].result = newVal;
-    }
-
     const diff = newVal - oldVal;
-    if (diff !== 0) {
-        const factor = Number(data.preData?.regenerationFactor ?? 1);
-        data.postData[attr] = Math.max(0, Math.round((Number(data.postData[attr]) || 0) + diff * factor));
-    }
+    span.textContent = String(newVal);
 
-    await rerenderRollCard(app.message, data, cardOptions);
+    const updates = {};
+    if (diff !== 0) {
+        const catString = _loc(statCfg.label);
+        const newStatVal = Math.max(0, (Number(data.postData[attr]) || 0) + diff);
+        updates[`flags.data.postData.${attr}`] = newStatVal;
+
+        const input = tpl.content.querySelector(`input.roll-edit[data-tooltip="${CSS.escape(catString)}"]`);
+        if (input) {
+            input.value = String(newStatVal);
+            input.setAttribute('value', String(newStatVal));
+        }
+        tpl.content.querySelectorAll('.card-content').forEach((el) => {
+            if (el.innerHTML.includes(`<b>${catString}</b>:`)) {
+                el.innerHTML = `\n        <b>${catString}</b>: ${newStatVal}\n    `;
+            }
+        });
+    }
+    updates.content = tpl.innerHTML;
+
+    await app.message.update(updates);
     cardOptions.skipNativePostFunction = true;
 
     const changeHtml = FateRolls.formatDieChange(oldVal, newVal, { char: attr, faces: 6 }).html;
