@@ -1,5 +1,5 @@
 import { FateRolls } from './dsa5-api.js';
-import { buildCompendium2FateContext } from './compendium2-fate-context.js';
+import { buildCompendium2FateContext, getPoolAvailableFate } from './compendium2-fate-context.js';
 import { executeAddRegen, executeRerollRegen } from './compendium2-fate-actions.js';
 import './compendium2-fate-chat-menu.js';
 
@@ -23,9 +23,9 @@ function createCompendium2FateClass(BaseClass) {
             {
                 actions: {
                     toggleHeilkraft: function (e, t) { this._onToggleHeilkraft(e, t); },
-                    toggleRegenDie: function (e, t) { this._onToggleRegenDie(e, t); }
-                }
-            }
+                    toggleRegenDie: function (e, t) { this._onToggleRegenDie(e, t); },
+                },
+            },
         );
 
         constructor(message, actor, roll, options) {
@@ -40,7 +40,7 @@ function createCompendium2FateClass(BaseClass) {
 
             if (this.selectedPool !== 'master' && (cachedTab === 'addRegen' || cachedTab === 'rerollRegen')) {
                 this.tabGroups.sheet = cachedTab;
-                Object.values(context.tabs || {}).forEach(t => { t.cssClass = ''; });
+                Object.values(context.tabs || {}).forEach((t) => { t.cssClass = ''; });
             }
 
             return buildCompendium2FateContext(this, context);
@@ -51,12 +51,13 @@ function createCompendium2FateClass(BaseClass) {
             const contentSection = this.element?.querySelector('section.content');
 
             if (contentSection && (context.tabs?.rerollRegen || context.tabs?.addRegen)) {
+                contentSection.querySelectorAll('section.tab[data-tab="rerollRegen"], section.tab[data-tab="addRegen"]').forEach((el) => el.remove());
                 const tabsHtml = await renderTemplate('modules/dsa5-compendium2/templates/regen-tabs.hbs', context);
                 contentSection.insertAdjacentHTML('beforeend', tabsHtml);
             }
         }
 
-        _onToggleHeilkraft(event, target) {
+        _onToggleHeilkraft(_event, target) {
             const idx = parseInt(target?.closest('[data-index]')?.dataset?.index, 10);
             if (Number.isNaN(idx)) return;
             if (this.selectedForHeilkraft.has(idx)) this.selectedForHeilkraft.delete(idx);
@@ -64,7 +65,7 @@ function createCompendium2FateClass(BaseClass) {
             this.render();
         }
 
-        _onToggleRegenDie(event, target) {
+        _onToggleRegenDie(_event, target) {
             const idx = parseInt(target?.closest('[data-index]')?.dataset?.index, 10);
             if (Number.isNaN(idx)) return;
             if (this.selectedForRegenReroll.has(idx)) {
@@ -85,7 +86,15 @@ function createCompendium2FateClass(BaseClass) {
         _validateDieSelection() {
             const tab = this.tabGroups?.sheet;
             if (tab === 'rerollRegen') return this.selectedForRegenReroll.size > 0 || this._warnNoDieSelected();
-            if (tab === 'addRegen') return this.selectedForHeilkraft.size > 0 || this._warnNoDieSelected();
+            if (tab === 'addRegen') {
+                if (this.selectedForHeilkraft.size === 0) return this._warnNoDieSelected();
+                const available = getPoolAvailableFate(this.dsaActor, this.selectedPool, this.selectedSpecialKey);
+                if (this.selectedForHeilkraft.size > available) {
+                    ui.notifications.error(_loc('DSAError.schipEmpty'));
+                    return false;
+                }
+                return true;
+            }
             return super._validateDieSelection();
         }
 
