@@ -221,10 +221,7 @@ export function applyXeledonRollUpdate(payload) {
 
 function installForcedCritPatch() {
     if (DiceDSA5?._forcedCritWrapped) return;
-    if (typeof DiceDSA5?._rollSingleD20 !== 'function' || typeof DiceDSA5?.detailedWeaponResult !== 'function') {
-        console.warn(`${DSA5GodsMenuConfig.MODULE_ID} | Could not install forced-crit patch: DiceDSA5 API mismatch.`);
-        return;
-    }
+    if (typeof DiceDSA5?._rollSingleD20 !== 'function' || typeof DiceDSA5?.detailedWeaponResult !== 'function') return;
 
     DiceDSA5._forcedCritWrapped = true;
 
