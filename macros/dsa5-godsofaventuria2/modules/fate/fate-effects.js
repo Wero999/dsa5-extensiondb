@@ -64,8 +64,12 @@ export async function prepareDemonConditionRemovals(actor, specialKey) {
         for (const effect of actor.effects) {
             const statusId = Array.from(effect.statuses)[0];
             if (statusId && statusId !== DEMON_SCHIP_REGEN_ID && !autoConditions.includes(statusId)) {
-                const val = effect.system?.condition?.value || effect.getFlag('dsa5', 'value') || 1;
-                availableConditions.push({ id: statusId, name: effect.name, value: val, img: effect.img || effect.icon });
+                availableConditions.push({
+                    id: statusId,
+                    name: effect.name,
+                    value: DSA5GodsMenuConfig.getConditionLevel(effect),
+                    img: effect.img || effect.icon,
+                });
             }
         }
 
@@ -82,11 +86,32 @@ export async function prepareDemonConditionRemovals(actor, specialKey) {
     return { conditionsToRemove: autoConditions, manualReductions };
 }
 
-export async function applyDemonConditionRemovals(actor, autoConditions, manualReductions) {
+export function formatDemonConditionRemovalsHtml(actor, autoConditions = [], manualReductions = {}) {
+    if (!actor) return '';
+
+    const entries = [];
+    for (const cond of (autoConditions || [])) {
+        const effect = actor.hasCondition?.(cond);
+        if (!effect) continue;
+        const amount = DSA5GodsMenuConfig.getConditionLevel(effect);
+        entries.push(`${foundry.utils.escapeHTML(effect.name)} (-${amount})`);
+    }
+
+    for (const [id, amount] of Object.entries(manualReductions || {})) {
+        if (amount <= 0) continue;
+        const name = actor.effects.find((e) => Array.from(e.statuses).includes(id))?.name || id;
+        entries.push(`${foundry.utils.escapeHTML(name)} (-${amount})`);
+    }
+
+    if (!entries.length) return '';
+    return `<p>${_loc('GodsMenu.FateTab.RemovedConditionsChat', { list: entries.join(', ') })}</p>`;
+}
+
+export async function applyDemonConditionRemovals(actor, autoConditions = [], manualReductions = {}) {
     for (const cond of autoConditions) {
         const effect = actor.hasCondition(cond);
         if (effect) {
-            const amount = effect.system?.condition?.value || effect.getFlag('dsa5', 'value') || 1;
+            const amount = DSA5GodsMenuConfig.getConditionLevel(effect);
             await actor.removeCondition(cond, amount, false);
             ui.notifications.info(_loc('GodsMenu.FateTab.ConditionRemovedFull', { name: effect.name }));
         }
@@ -124,8 +149,8 @@ async function executeRegenBlessingUpdates({ key, casterId, messageId, allocatio
         const msg = game.messages.get(messageId);
         if (!msg || msg.flags?.dsa5?.rollRequest?.finalized) return { ok: false, reason: 'finalized' };
 
-        const currentSpecials = foundry.utils.getProperty(msg, 'flags.data.fateSpecialUsed') || [];
-        if (currentSpecials.includes(key)) return { ok: false, reason: 'alreadyUsed' };
+        if (DSA5GodsMenuConfig.hasUsedSpecialSchip(msg.flags?.data, key)) return { ok: false, reason: 'alreadyUsed' };
+        const currentSpecials = msg.flags?.data?.fateSpecialUsed || [];
 
         await msg.update({ 'flags.data.fateSpecialUsed': [...currentSpecials, key] });
 
@@ -164,8 +189,8 @@ async function executeXeledonRollUpdate({ casterId, messageId, postFunction, tes
         const msg = game.messages.get(messageId);
         if (!msg?.flags?.data?.preData) return { ok: false, reason: 'invalid' };
 
-        const currentSpecials = foundry.utils.getProperty(msg, 'flags.data.fateSpecialUsed') || [];
-        if (currentSpecials.includes('Xeledon')) return { ok: false, reason: 'alreadyUsed' };
+        if (DSA5GodsMenuConfig.hasUsedSpecialSchip(msg.flags.data, 'Xeledon')) return { ok: false, reason: 'alreadyUsed' };
+        const currentSpecials = msg.flags.data.fateSpecialUsed || [];
 
         const targetActor = ChatMessage.getSpeakerActor(msg.speaker);
         if (!targetActor || typeof targetActor[postFunction] !== 'function') return { ok: false, reason: 'invalid' };
@@ -194,9 +219,46 @@ export function applyXeledonRollUpdate(payload) {
     return delegateToGM(XELEDON_ROLL_QUERY, executeXeledonRollUpdate, payload);
 }
 
+function installForcedCritPatch() {
+    if (DiceDSA5?._forcedCritWrapped) return;
+    if (typeof DiceDSA5?._rollSingleD20 !== 'function' || typeof DiceDSA5?.detailedWeaponResult !== 'function') {
+        console.warn(`${DSA5GodsMenuConfig.MODULE_ID} | Could not install forced-crit patch: DiceDSA5 API mismatch.`);
+        return;
+    }
+
+    DiceDSA5._forcedCritWrapped = true;
+
+    const originalRollSingleD20 = DiceDSA5._rollSingleD20.bind(DiceDSA5);
+    DiceDSA5._rollSingleD20 = async function (roll, res, id, modifier, testData, combatskill = '', multiplier = 1) {
+        const orig = testData?.forcedCritOrigRoll;
+        const rollTotal = roll?.total ?? roll?._total;
+        if (testData?.forcedCrit && orig?.characteristics?.length && rollTotal === orig.res) {
+            return {
+                successLevel: 3,
+                characteristics: foundry.utils.deepClone(orig.characteristics),
+                description: _loc('CriticalSuccess'),
+                preData: testData,
+                modifiers: modifier,
+                extra: { attackFromBehind: testData.extra?.attackFromBehind },
+            };
+        }
+        return originalRollSingleD20(roll, res, id, modifier, testData, combatskill, multiplier);
+    };
+
+    const originalDetailedWeaponResult = DiceDSA5.detailedWeaponResult.bind(DiceDSA5);
+    DiceDSA5.detailedWeaponResult = async function (result, testData, source) {
+        if (testData?.forcedCrit && result.successLevel > 0 && result.successLevel < 3) {
+            result.successLevel = 3;
+            result.description = _loc('CriticalSuccess');
+        }
+        return originalDetailedWeaponResult(result, testData, source);
+    };
+}
+
 Hooks.once('init', () => {
     CONFIG.queries[REGEN_BLESSING_QUERY] = executeRegenBlessingUpdates;
     CONFIG.queries[XELEDON_ROLL_QUERY] = executeXeledonRollUpdate;
+    installForcedCritPatch();
 });
 
 Hooks.on('preUpdateActor', (actor, changes, options) => {
