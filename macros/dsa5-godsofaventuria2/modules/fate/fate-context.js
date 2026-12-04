@@ -20,7 +20,6 @@ export const FATE_TAB_LABELS = {
 
 const MASTER_TAB_IDS = new Set(['beistand', 'fieser', 'gescheitert', 'meisterschicksal', 'meisterRegen', 'masterPlaceholder']);
 const MAGIC_TYPES = new Set(['spell', 'liturgy', 'ritual', 'ceremony', 'magicalsign']);
-const REGEN_ATTR_LABELS = { LeP: 'wounds', AsP: 'astralenergy', KaP: 'karmaenergy' };
 const FALLBACK_AVATAR = 'icons/svg/mystery-man-black.svg';
 
 const createTab = (id, activeTab, label = FATE_TAB_LABELS[id]) => ({
@@ -101,25 +100,32 @@ function extractD20Dice(app, preData, postData) {
 function extractMasterRegenDice(app, data, isRegen) {
     if (!isRegen || !game.user.isGM || data.meisterRegenUsed) return [];
 
-    const characteristics = Array.isArray(data.postData?.characteristics) ? data.postData.characteristics : [];
     const dice = [];
-    for (let i = 0; i < characteristics.length; i++) {
-        const entry = characteristics[i];
-        const labelKey = REGEN_ATTR_LABELS[entry?.char];
-        if (!labelKey) continue;
+    const tpl = document.createElement('template');
+    tpl.innerHTML = app.message.content || '';
+    tpl.content.querySelectorAll('.roll-result span.d6').forEach((el, index) => {
+        const rawClass = el.getAttribute('class') || '';
+        const attr = rawClass.match(/die-(LeP|AsP|KaP)/)?.[1];
+        if (!attr) return;
+        const cssClass = rawClass.replace(/display-toggle|d6|die-(LeP|AsP|KaP)/g, '').trim();
         dice.push({
-            index: i,
-            currentValue: Number(entry.res),
-            attr: entry.char,
-            tooltip: _loc(labelKey),
-            spanClass: `die-${entry.char} d6`,
-            selected: app.selectedForMasterRegen === i,
+            index,
+            currentValue: parseInt(el.textContent, 10) || 0,
+            tooltip: el.getAttribute('data-tooltip') || '',
+            cssClass,
+            attr,
+            spanClass: `${cssClass} die-${attr} d6`.trim(),
+            selected: app.selectedForMasterRegen === index,
         });
+    });
+
+    if (app.selectedForMasterRegen >= dice.length) {
+        app.selectedForMasterRegen = -1;
     }
     return dice;
 }
 
-// --- Auto-Crit Helper (Nagrach / Belhalhar) ---
+// Auto-Crit Helper (Nagrach / Belhalhar)
 
 export function getAttackKind(preData) {
     if (!preData || preData.extra?.counterAttack) return null;
@@ -166,7 +172,7 @@ export function getAvailableAutoCritKey(actor, message) {
     return null;
 }
 
-// --- Xeledon Helper ---
+// Xeledon Helper
 
 export function hasAvailableXeledonSchip(actor) {
     return DSA5GodsMenuConfig.getSpecialSchip(actor, 'Xeledon').current > 0;
@@ -236,7 +242,7 @@ function buildXeledonTabEntries(options, activeTab) {
     return { xeledonTabs, list };
 }
 
-// --- Roll-Request (Mada / Travia) Helper ---
+// Roll-Request (Mada / Travia) Helper
 
 export function getRollRequestActors(message) {
     const req = message?.flags?.dsa5?.rollRequest;
@@ -289,7 +295,7 @@ export function getRegenBlessingActors(message) {
     );
 }
 
-// --- Private Sub-Builders für buildUnifiedFateContext ---
+// Private Sub-Builders für buildUnifiedFateContext
 
 function buildBaseTabs(app, data, isRegen, isCombat, rollName) {
     const { preData, postData } = data;
@@ -416,7 +422,7 @@ function buildMasterTabs(app, data, { isAttack, isRange, isRegen, hasD20Roll, ha
     return { masterTabsDef, isCrit, failCost };
 }
 
-// --- Context Builder ---
+// Context Builder
 
 export function buildActorPickerFateContext(app) {
     const switchActors = getRollCardSwitchActors(app.message, app.targetActor);
