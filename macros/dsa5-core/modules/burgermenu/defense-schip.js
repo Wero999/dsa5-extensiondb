@@ -22,23 +22,47 @@ function getFateAppClass() {
     return { AppClass: registry.AppClass, supportsSpecial: registry.AppClass !== UnifiedFateDSA5 };
 }
 
+function getPersonalSchips(actor) {
+    const fp = actor?.system?.status?.fatePoints;
+    const baseMax = Number(fp?.current ?? fp?.max) || 0;
+    const modifier = Number(fp?.modifier) || 0;
+    return {
+        current: Math.max(0, Number(fp?.value) || 0),
+        max: Math.max(0, baseMax + modifier),
+    };
+}
+
 function getGroupSchips() {
-    const [current = 0, max = 0] = (game.settings.get('dsa5', 'groupschips') || '0/0').split('/').map(Number);
-    return { current, max };
+    try {
+        const [current = 0, max = 0] = (game.settings.get('dsa5', 'groupschips') || '0/0').split('/').map(Number);
+        return {
+            current: Number.isFinite(current) ? Math.max(0, current) : 0,
+            max: Number.isFinite(max) ? Math.max(0, max) : 0,
+        };
+    } catch {
+        return { current: 0, max: 0 };
+    }
+}
+
+function isGroupMember(actor) {
+    const partyUuid = game.settings.get('dsa5', 'primaryParty');
+    const group = (partyUuid ? fromUuidSync(partyUuid) : null) || game.actors.find((a) => a.type === 'group');
+    return Object.values(group?.system?.members ?? {}).some((m) => m.uuid === actor.uuid);
+}
+
+function getFirstAvailableSpecialKey(actor) {
+    const special = foundry.utils.getProperty(actor, 'flags.dsa5.specialPoints');
+    if (!special) return null;
+    for (const [key, data] of Object.entries(special)) {
+        if ((Number(data?.current) || 0) > 0) return key;
+    }
+    return null;
 }
 
 function hasUsableSchip(actor, supportsSpecial) {
-    if ((actor.system?.status?.fatePoints?.value || 0) > 0) return true;
-
-    if (getGroupSchips().current > 0) {
-        const partyUuid = game.settings.get('dsa5', 'primaryParty');
-        const group = (partyUuid ? fromUuidSync(partyUuid) : null) || game.actors.find((a) => a.type === 'group');
-        if (Object.values(group?.system?.members ?? {}).some((m) => m.uuid === actor.uuid)) return true;
-    }
-
-    if (!supportsSpecial) return false;
-    const special = foundry.utils.getProperty(actor, 'flags.dsa5.specialPoints');
-    return !!special && Object.values(special).some((p) => (Number(p?.current) || 0) > 0);
+    if (getPersonalSchips(actor).current > 0) return true;
+    if (getGroupSchips().current > 0 && isGroupMember(actor)) return true;
+    return supportsSpecial && !!getFirstAvailableSpecialKey(actor);
 }
 
 const hasDefenseEffect = (actor) => actor.effects.some((e) => !e.disabled && e.getFlag(MODULE_ID, EFFECT_FLAG));
@@ -73,15 +97,30 @@ function getDefenseFateAppClass(BaseClass) {
         isStandardFateTab = true;
         #isHandlingConfirm = false;
 
-        constructor(message, actor, { rule, dialog }) {
+        constructor(message, actor, { rule, dialog, supportsSpecial = false }) {
             super(message, actor);
             this.defenseRule = rule;
             this.rollDialog = dialog;
             this.tabGroups.sheet = DEFENSE_TAB_ID;
+
+            if (getPersonalSchips(actor).current > 0) {
+                this.selectedPool = 'personal';
+            } else if (getGroupSchips().current > 0 && isGroupMember(actor)) {
+                this.selectedPool = 'group';
+            } else if (supportsSpecial) {
+                const specialKey = getFirstAvailableSpecialKey(actor);
+                if (specialKey) {
+                    this.selectedPool = 'special';
+                    this.selectedSpecialKey = specialKey;
+                }
+            }
         }
 
         _canSelectPool(pool, key) {
-            return pool !== 'master' && super._canSelectPool(pool, key);
+            if (pool === 'master') return false;
+            return typeof super._canSelectPool === 'function'
+                ? super._canSelectPool(pool, key)
+                : ['personal', 'group'].includes(pool);
         }
 
         _validateDieSelection() {
@@ -89,6 +128,11 @@ function getDefenseFateAppClass(BaseClass) {
         }
 
         async _buildFateContext(baseContext) {
+            if (this.selectedPool === 'master') this.selectedPool = 'personal';
+            if (this.selectedPool === 'special' && !this.selectedSpecialKey) {
+                this.selectedSpecialKey = getFirstAvailableSpecialKey(this.dsaActor);
+            }
+
             const context = await super._buildFateContext(baseContext);
             this.tabGroups.sheet = DEFENSE_TAB_ID;
 
@@ -112,6 +156,7 @@ function getDefenseFateAppClass(BaseClass) {
                 masterSchips: [],
                 isMasterPool: false,
                 activeSpecialTab: null,
+                autoCritTab: null,
                 activeSpecialTabs: [],
                 xeledonTabs: {},
                 regenBlessingTabs: [],
@@ -204,6 +249,11 @@ function getDefenseFateAppClass(BaseClass) {
             if (this.#isHandlingConfirm) return;
             this.#isHandlingConfirm = true;
 
+            const lockedButtons = Array.from(
+                this.element?.querySelectorAll('button[data-action="confirm"], button[data-action="cheat"]') ?? [],
+            ).filter((btn) => !btn.disabled);
+            lockedButtons.forEach((btn) => { btn.disabled = true; });
+
             try {
                 if (!this._validateSelectedPool()) return;
                 if (hasDefenseEffect(this.dsaActor)) {
@@ -217,9 +267,9 @@ function getDefenseFateAppClass(BaseClass) {
                 const actor = this.dsaActor;
                 const bonus = 4;
 
-                const { current: grpCur, max: grpMax } = isPersonal ? {} : getGroupSchips();
-                const max = isPersonal ? (actor.system.status.fatePoints.current || 0) : grpMax;
-                const available = Math.max(0, (isPersonal ? (actor.system.status.fatePoints.value || 0) : grpCur) - 1);
+                const schips = isPersonal ? getPersonalSchips(actor) : getGroupSchips();
+                const max = isPersonal ? schips.max : (schips.max || schips.current);
+                const available = Math.max(0, schips.current - 1);
                 const dots = Array.from({ length: Math.max(0, max) }, (_, i) => `<span class="schip tiny ${i < available ? 'fullSchip' : 'emptySchip'}"></span>`).join('');
 
                 await this.#applyDefenseBonus(bonus);
@@ -236,6 +286,7 @@ function getDefenseFateAppClass(BaseClass) {
                 await this.close();
             } finally {
                 this.#isHandlingConfirm = false;
+                if (this.rendered) lockedButtons.forEach((btn) => { btn.disabled = false; });
             }
         }
     }
@@ -270,8 +321,9 @@ Hooks.once('setup', () => {
                     const existing = openApps.get(dialog);
                     if (existing?.rendered) return existing.bringToFront();
 
-                    const DefenseFateApp = getDefenseFateAppClass(getFateAppClass().AppClass);
-                    const app = new DefenseFateApp(createVirtualMessage(actor, testData), actor, { rule: this, dialog });
+                    const { AppClass, supportsSpecial } = getFateAppClass();
+                    const DefenseFateApp = getDefenseFateAppClass(AppClass);
+                    const app = new DefenseFateApp(createVirtualMessage(actor, testData), actor, { rule: this, dialog, supportsSpecial });
                     openApps.set(dialog, app);
                     app.render(true);
                 },
