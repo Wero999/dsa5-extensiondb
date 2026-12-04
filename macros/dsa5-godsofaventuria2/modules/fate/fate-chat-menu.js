@@ -16,20 +16,22 @@ function canOpenExternalXeledon(message) {
 
 function hasGodsPools(li) {
     const message = getMessageFromLi(li);
-    if (!message?.flags?.data?.preData) return false;
+    const data = message?.flags?.data;
+    if (!data?.preData) return false;
 
     const actor = ChatMessage.getSpeakerActor(message.speaker);
     if (!actor || !(actor.isOwner || game.user.isGM)) return false;
 
-    if (DSA5GodsMenuConfig.hasAnySpecialSchip(actor)) return true;
+    const isRegen = DSA5GodsMenuConfig.isRegenerationRoll(data);
+
+    if (!isRegen && DSA5GodsMenuConfig.hasAnySpecialSchip(actor)) return true;
     if (!game.user.isGM) return false;
 
-    const isRegen = (message.flags.data.postData?.rollType || message.flags.data.preData.source?.type) === 'regenerate';
-    if (!(isRegen && message.flags.data.meisterRegenUsed) && DSA5GodsMenuConfig.getSchipSetting('masterschips').current > 0) {
+    if (!(isRegen && data.meisterRegenUsed) && DSA5GodsMenuConfig.getSchipSetting('masterschips').current > 0) {
         return true;
     }
 
-    return getXeledonCandidateActors(message).length > 0;
+    return !isRegen && getXeledonCandidateActors(message).length > 0;
 }
 
 Hooks.on('dsa5.fateContextOptions', (fateOptions) => {
