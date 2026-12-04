@@ -83,13 +83,7 @@
         <section class="tab {{tabs.reroll.cssClass}}" data-tab="reroll" data-group="sheet">
             <div class="dialog-content standard-form">
                 <h4 class="center">{{localize "CHATFATE.selectDieToReroll"}}</h4>
-                <div class="card-content hide-option roll-result center flexrow flexAlignCenter">
-                    {{#each dice}}
-                        <a class="dieButton {{#if this.selected}}dieSelected{{/if}}" data-action="toggleDie" data-index="{{this.index}}">
-                            <span data-tooltip="{{this.tooltip}}" class="{{this.cssClass}} die-{{this.attr}} d20">{{this.currentValue}}</span>
-                        </a>
-                    {{/each}}
-                </div>
+                {{> modules/dsa5-godsofaventuria2/templates/fate/dice-picker.hbs dice=dice action="toggleDie" selectedProp="rerollSelected"}}
             </div>
         </section>
         {{/if}}
@@ -98,13 +92,7 @@
         <section class="tab {{tabs.rerollDamage.cssClass}}" data-tab="rerollDamage" data-group="sheet">
             <div class="dialog-content standard-form">
                 <h4 class="center">{{localize "GodsMenu.FateTab.RerollDamage"}}</h4>
-                <div class="card-content hide-option roll-result center flexrow flexAlignCenter dsamt-4">
-                    {{#each damageDice}}
-                        <a class="dieButton {{#if this.selected}}dieSelected{{/if}}" data-action="toggleDamageDie" data-index="{{this.index}}">
-                            <span data-tooltip="{{this.tooltip}}" class="display-toggle fail die-damage d{{this.faces}}">{{this.currentValue}}</span>
-                        </a>
-                    {{/each}}
-                </div>
+                {{> modules/dsa5-godsofaventuria2/templates/fate/dice-picker.hbs dice=damageDice action="toggleDamageDie" selectedProp="selected" extraClass="dsamt-4"}}
             </div>
         </section>
         {{/if}}
@@ -116,13 +104,7 @@
                 <div class="description flexcol gap5px center dsa-info-box">
                     <p>{{localize "GodsMenu.FateTab.ImproveDesc"}}</p>
                 </div>
-                <div class="card-content hide-option roll-result center flexrow flexAlignCenter">
-                    {{#each dice}}
-                        <a class="dieButton {{#if this.selected}}dieSelected{{/if}}" data-action="toggleImprove" data-index="{{this.index}}">
-                            <span data-tooltip="{{this.tooltip}}" class="{{this.cssClass}} die-{{this.attr}} d20">{{this.currentValue}}</span>
-                        </a>
-                    {{/each}}
-                </div>
+                {{> modules/dsa5-godsofaventuria2/templates/fate/dice-picker.hbs dice=dice action="toggleImprove" selectedProp="improveSelected"}}
             </div>
         </section>
         {{/if}}
@@ -153,12 +135,17 @@
         <section class="tab {{activeSpecialTab.cssClass}}" data-tab="{{activeSpecialTab.id}}" data-group="sheet">
             <div class="dialog-content standard-form">
                 <h4 class="center">{{localize "GodsMenu.FateTab.OptionalSelectDie"}}</h4>
-                <div class="card-content hide-option roll-result center flexrow flexAlignCenter">
-                    {{#each dice}}
-                        <a class="dieButton {{#if this.specialSelected}}dieSelected{{/if}}" data-action="toggleSpecialDie" data-index="{{this.index}}">
-                            <span data-tooltip="{{this.tooltip}}" class="{{this.cssClass}} die-{{this.attr}} d20">{{this.currentValue}}</span>
-                        </a>
-                    {{/each}}
+                {{> modules/dsa5-godsofaventuria2/templates/fate/dice-picker.hbs dice=dice action="toggleSpecialDie" selectedProp="specialSelected"}}
+            </div>
+        </section>
+        {{/if}}
+
+        {{#if autoCritTab}}
+        <section class="tab {{autoCritTab.cssClass}}" data-tab="{{autoCritTab.id}}" data-group="sheet">
+            <div class="dialog-content standard-form">
+                <h4 class="center">{{autoCritTab.label}}</h4>
+                <div class="description flexcol gap5px center dsa-info-box">
+                    <p class="dsa-info-text small">{{autoCritTab.description}}</p>
                 </div>
             </div>
         </section>
@@ -168,13 +155,7 @@
         <section class="tab {{xeledonTabs.reroll.cssClass}}" data-tab="xeledon_reroll" data-group="sheet">
             <div class="dialog-content standard-form">
                 <h4 class="center">{{xeledonTabs.reroll.label}}</h4>
-                <div class="card-content hide-option roll-result center flexrow flexAlignCenter">
-                    {{#each dice}}
-                        <a class="dieButton {{#if this.rerollSelected}}dieSelected{{/if}}" data-action="toggleDie" data-index="{{this.index}}">
-                            <span data-tooltip="{{this.tooltip}}" class="{{this.cssClass}} die-{{this.attr}} d20">{{this.currentValue}}</span>
-                        </a>
-                    {{/each}}
-                </div>
+                {{> modules/dsa5-godsofaventuria2/templates/fate/dice-picker.hbs dice=dice action="toggleDie" selectedProp="rerollSelected"}}
             </div>
         </section>
         {{/if}}
@@ -183,13 +164,7 @@
         <section class="tab {{xeledonTabs.rerollDamage.cssClass}}" data-tab="xeledon_rerollDamage" data-group="sheet">
             <div class="dialog-content standard-form">
                 <h4 class="center">{{xeledonTabs.rerollDamage.label}}</h4>
-                <div class="card-content hide-option roll-result center flexrow flexAlignCenter dsamt-4">
-                    {{#each damageDice}}
-                        <a class="dieButton {{#if this.selected}}dieSelected{{/if}}" data-action="toggleDamageDie" data-index="{{this.index}}">
-                            <span data-tooltip="{{this.tooltip}}" class="display-toggle fail die-damage d{{this.faces}}">{{this.currentValue}}</span>
-                        </a>
-                    {{/each}}
-                </div>
+                {{> modules/dsa5-godsofaventuria2/templates/fate/dice-picker.hbs dice=damageDice action="toggleDamageDie" selectedProp="selected" extraClass="dsamt-4"}}
             </div>
         </section>
         {{/if}}
@@ -212,13 +187,7 @@
                 <div class="description flexcol gap5px center dsa-info-box">
                     <p class="dsa-info-text small">{{localize "GodsMenu.FateTab.MasterDarknessDesc"}}</p>
                 </div>
-                <div class="card-content hide-option roll-result center flexrow flexAlignCenter dsamt-4">
-                    {{#each damageDice}}
-                        <a class="dieButton {{#if this.selected}}dieSelected{{/if}}" data-action="toggleDamageDie" data-index="{{this.index}}">
-                            <span data-tooltip="{{this.tooltip}}" class="display-toggle fail die-damage d{{this.faces}}">{{this.currentValue}}</span>
-                        </a>
-                    {{/each}}
-                </div>
+                {{> modules/dsa5-godsofaventuria2/templates/fate/dice-picker.hbs dice=damageDice action="toggleDamageDie" selectedProp="selected" extraClass="dsamt-4"}}
             </div>
         </section>
         {{/if}}
@@ -255,13 +224,7 @@
                 <div class="description flexcol gap5px center dsa-info-box">
                     <p class="dsa-info-text small">{{localize "GodsMenu.FateTab.MasterFateDesc"}}</p>
                 </div>
-                <div class="card-content hide-option roll-result center flexrow flexAlignCenter">
-                    {{#each dice}}
-                        <a class="dieButton {{#if this.selected}}dieSelected{{/if}}" data-action="toggleDie" data-index="{{this.index}}">
-                            <span data-tooltip="{{this.tooltip}}" class="{{this.cssClass}} die-{{this.attr}} d20">{{this.currentValue}}</span>
-                        </a>
-                    {{/each}}
-                </div>
+                {{> modules/dsa5-godsofaventuria2/templates/fate/dice-picker.hbs dice=dice action="toggleDie" selectedProp="rerollSelected"}}
             </div>
         </section>
         {{/if}}
@@ -270,13 +233,7 @@
         <section class="tab {{tabs.meisterRegen.cssClass}}" data-tab="meisterRegen" data-group="sheet">
             <div class="dialog-content standard-form">
                 <h4 class="center">{{localize tabs.meisterRegen.label}}</h4>
-                <div class="card-content hide-option roll-result center flexrow flexAlignCenter dsamt-4">
-                    {{#each masterRegenDice}}
-                        <a class="dieButton {{#if this.selected}}dieSelected{{/if}}" data-action="toggleMasterRegenDie" data-index="{{this.index}}">
-                            <span data-tooltip="{{this.tooltip}}" class="{{this.cssClass}} die-{{this.attr}} d6">{{this.currentValue}}</span>
-                        </a>
-                    {{/each}}
-                </div>
+                {{> modules/dsa5-godsofaventuria2/templates/fate/dice-picker.hbs dice=masterRegenDice action="toggleMasterRegenDie" selectedProp="selected" extraClass="dsamt-4"}}
             </div>
         </section>
         {{/if}}
