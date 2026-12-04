@@ -20,6 +20,8 @@ export const FATE_TAB_LABELS = {
 
 const MASTER_TAB_IDS = new Set(['beistand', 'fieser', 'gescheitert', 'meisterschicksal', 'meisterRegen', 'masterPlaceholder']);
 const MAGIC_TYPES = new Set(['spell', 'liturgy', 'ritual', 'ceremony', 'magicalsign']);
+const REGEN_ATTR_LABELS = { LeP: 'wounds', AsP: 'astralenergy', KaP: 'karmaenergy' };
+const FALLBACK_AVATAR = 'icons/svg/mystery-man-black.svg';
 
 const createTab = (id, activeTab, label = FATE_TAB_LABELS[id]) => ({
     id,
@@ -53,12 +55,14 @@ export function extractDamageDice(damageRollData, selectedIndices = new Set()) {
 
     let dieIndex = 0;
     for (const term of rollInstance.terms) {
+        const faces = term.faces || 6;
         for (const res of (term.results || [])) {
             damageDice.push({
                 index: dieIndex,
                 currentValue: res.result,
-                faces: term.faces,
+                faces,
                 tooltip: _loc('Trefferpunkte'),
+                spanClass: `display-toggle fail die-damage d${faces}`,
                 selected: selectedIndices.has(dieIndex),
             });
             dieIndex++;
@@ -71,24 +75,95 @@ function extractD20Dice(app, preData, postData) {
     const type = preData.source?.type;
     const mode = preData.mode;
     const isCombat = DSA5GodsMenuConfig.isCombatRoll(preData);
-    const sheetTab = app.tabGroups.sheet || '';
+    const characteristics = Array.isArray(postData.characteristics) ? postData.characteristics : [];
 
-    return (postData.characteristics || [])
-        .filter((item) => item.char !== 'damage')
+    return characteristics
+        .filter((item) => item.char !== 'damage' && item.char !== 'discarded')
         .map((item, i) => {
             const attr = isCombat ? (type === 'dodge' ? 'dodge' : (mode || type)) : (item.char || 'd20');
-            const rerollSelected = app.selectedForReroll.has(i);
+            const cssClass = item.suc ? 'suc' : 'fail';
             return {
                 index: i,
                 currentValue: item.res,
                 attr,
-                cssClass: item.suc ? 'suc' : 'fail',
-                tooltip: item.tar ? `${_loc(item.char === 'attack' ? 'Attack' : item.char === 'parry' ? 'Parry' : `CHAR.${item.char.toUpperCase()}`)} vs ${item.tar}` : '',
-                rerollSelected,
-                selected: (sheetTab === 'reroll' || sheetTab === 'meisterschicksal' || sheetTab === 'xeledon_reroll') ? rerollSelected : app.selectedForImprove === i,
-                specialSelected: sheetTab.startsWith('specialAction_') ? app.selectedForSpecialReroll === i : false,
+                cssClass,
+                spanClass: `${cssClass} die-${attr} d20`,
+                tooltip: item.tar
+                    ? `${_loc(item.char === 'attack' ? 'Attack' : item.char === 'parry' ? 'Parry' : `CHAR.${item.char.toUpperCase()}`)} vs ${item.tar}`
+                    : '',
+                rerollSelected: app.selectedForReroll.has(i),
+                improveSelected: app.selectedForImprove === i,
+                specialSelected: app.selectedForSpecialReroll === i,
             };
         });
+}
+
+function extractMasterRegenDice(app, data, isRegen) {
+    if (!isRegen || !game.user.isGM || data.meisterRegenUsed) return [];
+
+    const characteristics = Array.isArray(data.postData?.characteristics) ? data.postData.characteristics : [];
+    const dice = [];
+    for (let i = 0; i < characteristics.length; i++) {
+        const entry = characteristics[i];
+        const labelKey = REGEN_ATTR_LABELS[entry?.char];
+        if (!labelKey) continue;
+        dice.push({
+            index: i,
+            currentValue: Number(entry.res),
+            attr: entry.char,
+            tooltip: _loc(labelKey),
+            spanClass: `die-${entry.char} d6`,
+            selected: app.selectedForMasterRegen === i,
+        });
+    }
+    return dice;
+}
+
+// --- Auto-Crit Helper (Nagrach / Belhalhar) ---
+
+export function getAttackKind(preData) {
+    if (!preData || preData.extra?.counterAttack) return null;
+    if (preData.mode !== 'attack' && preData.mode !== 'range') return null;
+
+    const source = preData.source;
+    if (!source) return null;
+
+    if (
+        source.type === 'meleeweapon'
+        || (source.type === 'trait' && source.system?.traitType?.value === 'meleeAttack')
+        || (source.type === 'combatskill' && Number(source.system?.weapontype?.value) === 0)
+    ) {
+        return 'melee';
+    }
+
+    if (
+        source.type === 'rangeweapon'
+        || (source.type === 'trait' && source.system?.traitType?.value === 'rangeAttack')
+        || (source.type === 'combatskill' && Number(source.system?.weapontype?.value) === 1)
+    ) {
+        return 'ranged';
+    }
+
+    return null;
+}
+
+export function getAvailableAutoCritKey(actor, message) {
+    const data = message?.flags?.data;
+    if (!actor || !data?.preData || !data?.postData) return null;
+
+    const attackKind = getAttackKind(data.preData);
+    if (!attackKind) return null;
+
+    const successLevel = Number(data.postData.successLevel) || 0;
+    if (successLevel <= 0 || successLevel >= 3) return null;
+
+    for (const [key, cfg] of Object.entries(DSA5GodsMenuConfig.AUTO_CRIT_SCHIPS)) {
+        if (cfg.attackKind !== attackKind) continue;
+        if (DSA5GodsMenuConfig.hasUsedSpecialSchip(data, key)) continue;
+        if (DSA5GodsMenuConfig.getSpecialSchip(actor, key).current > 0) return key;
+    }
+
+    return null;
 }
 
 // --- Xeledon Helper ---
@@ -103,10 +178,8 @@ export function getAvailableXeledonOptions(message, { isSpeakerOwner = false } =
     const postData = data?.postData;
     if (!preData || !postData) return [];
 
-    if ((data.fateSpecialUsed || []).includes('Xeledon')) return [];
-
-    const type = preData.source?.type;
-    if ((postData.rollType || type) === 'regenerate') return [];
+    if (DSA5GodsMenuConfig.hasUsedSpecialSchip(data, 'Xeledon')) return [];
+    if (DSA5GodsMenuConfig.isRegenerationRoll(data)) return [];
 
     const isCombat = DSA5GodsMenuConfig.isCombatRoll(preData);
     const hasD20Roll = !!postData.characteristics || !!preData.roll;
@@ -199,10 +272,9 @@ export function getEligibleCompanions(caster, message, key) {
 
 export function getAvailableRegenBlessingKeys(actor, message) {
     if (!actor || !message) return [];
-    const used = message.flags?.data?.fateSpecialUsed || [];
 
     return Object.keys(REGEN_BLESSING_CONFIG).filter(
-        (key) => !used.includes(key)
+        (key) => !DSA5GodsMenuConfig.hasUsedSpecialSchip(message.flags?.data, key)
             && DSA5GodsMenuConfig.getSpecialSchip(actor, key).current > 0
             && getEligibleCompanions(actor, message, key).length > 0,
     );
@@ -215,6 +287,133 @@ export function getRegenBlessingActors(message) {
     return getRollRequestActors(message).filter(
         (actor) => (game.user.isGM || actor.isOwner) && getAvailableRegenBlessingKeys(actor, message).length > 0,
     );
+}
+
+// --- Private Sub-Builders für buildUnifiedFateContext ---
+
+function buildBaseTabs(app, data, isRegen, isCombat, rollName) {
+    const { preData, postData } = data;
+    const successLevel = postData.successLevel || 0;
+    const type = preData.source?.type;
+    const mode = preData.mode;
+    const characteristics = Array.isArray(postData.characteristics) ? postData.characteristics : [];
+
+    const isAttack = mode === 'attack' || characteristics.some((c) => c.char === 'attack');
+    const isParry = mode === 'parry' || characteristics.some((c) => c.char === 'parry');
+    const isRange = type === 'rangeweapon' || mode === 'range';
+    const isDodge = type === 'dodge' || rollName === _loc('Dodge');
+
+    let improveSkill = null;
+    if (isAttack) improveSkill = 'SCHIPSKILLS.meleeweaponattack';
+    else if (isRange) improveSkill = 'SCHIPSKILLS.rangeweaponattack';
+    else if (isDodge) improveSkill = 'SCHIPSKILLS.dodge';
+    else if (isParry) improveSkill = 'SCHIPSKILLS.meleeweaponparry';
+    else if (type === 'attribute' || FateRolls.MULTI_DIE_ROLL_TYPES.includes(type)) improveSkill = 'SCHIPSKILLS.char';
+
+    const canImprove = improveSkill
+        ? app.dsaActor.items.some((i) => i.name === _loc(improveSkill) && i.system?.category?.value === 'fatePoints')
+        : false;
+
+    const hasD20Roll = !isRegen && (!!postData.characteristics || !!preData.roll);
+    const hasDamageRoll = !!postData.damageRoll;
+    const canAddQS = successLevel > 0 && !data.fatePointAddQSUsed && postData.qualityStep !== undefined && !isCombat;
+
+    const tabsDef = {};
+    if (hasD20Roll && !data.fatePointRerollUsed) tabsDef.reroll = createTab('reroll', app.tabGroups.sheet);
+    if (hasDamageRoll && !data.fatePointDamageRerollUsed) tabsDef.rerollDamage = createTab('rerollDamage', app.tabGroups.sheet);
+    if (hasD20Roll && canImprove && !data.fateImproved) tabsDef.improve = createTab('improve', app.tabGroups.sheet);
+    if (canAddQS) tabsDef.addQS = createTab('addQS', app.tabGroups.sheet);
+
+    return { tabsDef, isAttack, isRange, hasD20Roll, hasDamageRoll };
+}
+
+function buildSpecialSchipContext(app, data, specialPointsObj, { rollName, autoCritKey, xeledonOptions }) {
+    const specialSchips = [];
+    let activeSpecialTab = null;
+    let autoCritTab = null;
+    let activeSpecialTabs = [];
+    let xeledonTabs = {};
+    let hasGodChips = false;
+    let hasDemonChips = false;
+
+    if (!specialPointsObj) {
+        return { specialSchips, activeSpecialTab, autoCritTab, activeSpecialTabs, xeledonTabs, hasGodChips, hasDemonChips };
+    }
+
+    for (const [key, sData] of Object.entries(specialPointsObj)) {
+        if ((sData?.value || 0) <= 0) continue;
+
+        const isQsAndReroll = DSA5GodsMenuConfig.isQsAndReroll(key, rollName);
+        const isXeledonRelevant = key === 'Xeledon' && xeledonOptions.length > 0;
+        const isAutoCritRelevant = key === autoCritKey;
+        const isRelevant = isQsAndReroll || DSA5GodsMenuConfig.isExtraReroll(key, rollName) || isXeledonRelevant || isAutoCritRelevant;
+        const isGod = DSA5GodsMenuConfig.isGod(key);
+        if (isGod) hasGodChips = true;
+        else hasDemonChips = true;
+
+        const imgStyle = DSA5GodsMenuConfig.chipStyle(key);
+        const label = DSA5GodsMenuConfig.schipLabel(key);
+
+        if ((sData.current || 0) > 0 && app.selectedPool === 'special' && app.selectedSpecialKey === key && !DSA5GodsMenuConfig.hasUsedSpecialSchip(data, key)) {
+            if (isQsAndReroll) {
+                activeSpecialTab = createTab(`specialAction_${key}`, app.tabGroups.sheet, label);
+                activeSpecialTabs = [activeSpecialTab];
+            } else if (isAutoCritRelevant) {
+                autoCritTab = {
+                    ...createTab(`specialAction_${key}`, app.tabGroups.sheet, label),
+                    description: _loc(DSA5GodsMenuConfig.AUTO_CRIT_SCHIPS[key].chatDetailKey),
+                };
+                activeSpecialTabs = [autoCritTab];
+            } else if (isXeledonRelevant) {
+                const built = buildXeledonTabEntries(xeledonOptions, app.tabGroups.sheet);
+                xeledonTabs = built.xeledonTabs;
+                activeSpecialTabs = built.list;
+            }
+        }
+
+        specialSchips.push(...DSA5GodsMenuConfig.buildSchipDots(sData.value, sData.current || 0, (isFull) => ({
+            key,
+            tooltip: label,
+            imgStyle,
+            isRelevant: isRelevant && isFull,
+            isSelected: app.selectedPool === 'special' && app.selectedSpecialKey === key,
+            isGod,
+        })));
+    }
+
+    return { specialSchips, activeSpecialTab, autoCritTab, activeSpecialTabs, xeledonTabs, hasGodChips, hasDemonChips };
+}
+
+function buildMasterTabs(app, data, { isAttack, isRange, isRegen, hasD20Roll, hasDamageRoll, damageDice, damageRevealed, masterRegenDice, masterCurrent }) {
+    const { preData, postData } = data;
+    const type = preData.source?.type;
+    const isPC = app.dsaActor.hasPlayerOwner;
+    const hasD6Damage = damageDice.some((d) => d.faces === 6);
+    const isSuccess = (postData.successLevel || 0) > 0 || postData.result?.success || postData.success;
+    const isCrit = DSA5GodsMenuConfig.isCriticalSuccess(postData);
+    const failCost = isCrit ? 3 : 2;
+
+    const masterTabsDef = {};
+    if (isPC && hasDamageRoll && hasD6Damage && damageRevealed) {
+        masterTabsDef.beistand = createTab('beistand', app.tabGroups.sheet);
+    }
+    if (!isPC && (isAttack || isRange) && hasDamageRoll && !data.fieserSchadenUsed && !damageRevealed) {
+        masterTabsDef.fieser = createTab('fieser', app.tabGroups.sheet);
+    }
+    if (game.user.isGM && isPC && (isAttack || isRange) && isSuccess && !MAGIC_TYPES.has(type) && masterCurrent >= failCost) {
+        masterTabsDef.gescheitert = createTab('gescheitert', app.tabGroups.sheet);
+    }
+    if (hasD20Roll && !data.meisterSchicksalUsed) {
+        masterTabsDef.meisterschicksal = createTab('meisterschicksal', app.tabGroups.sheet);
+    }
+    if (isRegen && masterRegenDice.length && !data.meisterRegenUsed) {
+        masterTabsDef.meisterRegen = createTab('meisterRegen', app.tabGroups.sheet);
+    }
+    if (Object.keys(masterTabsDef).length === 0) {
+        masterTabsDef.masterPlaceholder = createTab('masterPlaceholder', app.tabGroups.sheet);
+    }
+
+    return { masterTabsDef, isCrit, failCost };
 }
 
 // --- Context Builder ---
@@ -281,6 +480,7 @@ export function buildExternalXeledonFateContext(app) {
         showActorSwitcher: canSwitchActor,
         tabs: tabsDef,
         activeSpecialTabs: [],
+        autoCritTab: null,
         xeledonTabs,
         dice,
         damageDice,
@@ -352,6 +552,7 @@ export function buildRollRequestFateContext(app) {
         showActorSwitcher: canSwitchActor,
         tabs: tabsDef,
         activeSpecialTabs: [],
+        autoCritTab: null,
         regenBlessingTabs,
         specialImg: DSA5GodsMenuConfig.chipIcon(null),
         activeTab: app.tabGroups.sheet,
@@ -365,47 +566,16 @@ export function buildRollRequestFateContext(app) {
 
 export async function buildUnifiedFateContext(app, baseContext) {
     const data = app.message.flags.data;
-    const postData = data.postData;
-    const preData = data.preData;
+    const { preData, postData } = data;
     const hasRealMessage = Boolean(app.message?.id);
-
     const rollName = preData.source?.name || '';
-    const usedSpecialKeys = data.fateSpecialUsed || [];
+    const isRegen = DSA5GodsMenuConfig.isRegenerationRoll(data);
+    const isCombat = DSA5GodsMenuConfig.isCombatRoll(preData);
     const damageRevealed = data.hideDamage === false
         || app.message.content.includes('data-hide-damage="false"')
         || app.message.content.includes('opposed-card');
 
-    const successLevel = postData.successLevel || 0;
-    const type = preData.source?.type;
-    const mode = preData.mode;
-    const isRegen = (postData.rollType || type) === 'regenerate';
-
-    const isCombat = DSA5GodsMenuConfig.isCombatRoll(preData);
-    const isAttack = mode === 'attack' || postData.characteristics?.some((c) => c.char === 'attack');
-    const isParry = mode === 'parry' || postData.characteristics?.some((c) => c.char === 'parry');
-    const isRange = type === 'rangeweapon' || mode === 'range';
-    const isDodge = type === 'dodge' || rollName === _loc('Dodge');
-
-    let improveSkill = null;
-    if (isAttack) improveSkill = 'SCHIPSKILLS.meleeweaponattack';
-    else if (isRange) improveSkill = 'SCHIPSKILLS.rangeweaponattack';
-    else if (isDodge) improveSkill = 'SCHIPSKILLS.dodge';
-    else if (isParry) improveSkill = 'SCHIPSKILLS.meleeweaponparry';
-    else if (type === 'attribute' || FateRolls.MULTI_DIE_ROLL_TYPES.includes(type)) improveSkill = 'SCHIPSKILLS.char';
-
-    const canImprove = improveSkill
-        ? app.dsaActor.items.some((i) => i.name === _loc(improveSkill) && i.system?.category?.value === 'fatePoints')
-        : false;
-
-    const hasD20Roll = !isRegen && (!!postData.characteristics || !!preData.roll);
-    const hasDamageRoll = !!postData.damageRoll;
-    const canAddQS = successLevel > 0 && !data.fatePointAddQSUsed && postData.qualityStep !== undefined && !isCombat;
-
-    const tabsDef = {};
-    if (hasD20Roll && !data.fatePointRerollUsed) tabsDef.reroll = createTab('reroll', app.tabGroups.sheet);
-    if (hasDamageRoll && !data.fatePointDamageRerollUsed) tabsDef.rerollDamage = createTab('rerollDamage', app.tabGroups.sheet);
-    if (hasD20Roll && canImprove && !data.fateImproved) tabsDef.improve = createTab('improve', app.tabGroups.sheet);
-    if (canAddQS) tabsDef.addQS = createTab('addQS', app.tabGroups.sheet);
+    const { tabsDef, isAttack, isRange, hasD20Roll, hasDamageRoll } = buildBaseTabs(app, data, isRegen, isCombat, rollName);
 
     const parsedCurrent = parseTabId(app.tabGroups.sheet);
     const isSpecialSubTab = parsedCurrent.kind === 'specialAction' || parsedCurrent.kind === 'xeledon';
@@ -414,85 +584,20 @@ export async function buildUnifiedFateContext(app, baseContext) {
     }
 
     const dice = extractD20Dice(app, preData, postData);
-    const damageDice = hasDamageRoll
-        ? extractDamageDice(postData.damageRoll, app.selectedForDamageReroll)
-        : [];
-
-    const masterRegenDice = [];
-    if (isRegen && game.user.isGM && !data.meisterRegenUsed) {
-        const tpl = document.createElement('template');
-        tpl.innerHTML = app.message.content;
-        tpl.content.querySelectorAll('.roll-result span.d6').forEach((el, index) => {
-            const rawClass = el.getAttribute('class') || '';
-            const attr = rawClass.match(/die-(LeP|AsP|KaP)/)?.[1];
-            if (!attr) return;
-            masterRegenDice.push({
-                index,
-                currentValue: parseInt(el.textContent, 10),
-                tooltip: el.getAttribute('data-tooltip') || '',
-                cssClass: rawClass.replace(/display-toggle|d6|die-(LeP|AsP|KaP)/g, '').trim(),
-                attr,
-                selected: app.selectedForMasterRegen === index,
-            });
-        });
-    }
+    const damageDice = hasDamageRoll ? extractDamageDice(postData.damageRoll, app.selectedForDamageReroll) : [];
+    const masterRegenDice = extractMasterRegenDice(app, data, isRegen);
 
     const personalTooltip = _loc('GodsMenu.FateTab.FatePoint');
+    const { current: personalCur, max: personalMax } = DSA5GodsMenuConfig.getPersonalSchip(app.dsaActor);
     const personalSchips = DSA5GodsMenuConfig.buildSchipDots(
-        app.dsaActor.system.status.fatePoints.current || 0,
-        app.dsaActor.system.status.fatePoints.value || 0,
+        personalMax,
+        personalCur,
         () => ({ tooltip: personalTooltip }),
     );
 
     const { current: grpCur, max: grpMax } = DSA5GodsMenuConfig.getSchipSetting('groupschips');
     const groupTooltip = _loc('FORMULA.groupFatePoints');
-    const groupSchips = DSA5GodsMenuConfig.buildSchipDots(grpMax, grpCur, () => ({ tooltip: groupTooltip }));
-
-    const xeledonOptions = hasRealMessage ? getAvailableXeledonOptions(app.message, { isSpeakerOwner: true }) : [];
-
-    const specialSchips = [];
-    let activeSpecialTab = null;
-    let activeSpecialTabs = [];
-    let xeledonTabs = {};
-    let hasGodChips = false;
-    let hasDemonChips = false;
-
-    const specialPointsObj = foundry.utils.getProperty(app.dsaActor, 'flags.dsa5.specialPoints');
-    if (specialPointsObj) {
-        for (const [key, sData] of Object.entries(specialPointsObj)) {
-            if ((sData?.value || 0) <= 0) continue;
-
-            const isQsAndReroll = DSA5GodsMenuConfig.isQsAndReroll(key, rollName);
-            const isXeledonRelevant = key === 'Xeledon' && xeledonOptions.length > 0;
-            const isRelevant = isQsAndReroll || DSA5GodsMenuConfig.isExtraReroll(key, rollName) || isXeledonRelevant;
-            const isGod = DSA5GodsMenuConfig.isGod(key);
-            if (isGod) hasGodChips = true;
-            else hasDemonChips = true;
-
-            const imgStyle = DSA5GodsMenuConfig.chipStyle(key);
-            const label = DSA5GodsMenuConfig.schipLabel(key);
-
-            if ((sData.current || 0) > 0 && app.selectedPool === 'special' && app.selectedSpecialKey === key && !usedSpecialKeys.includes(key)) {
-                if (isQsAndReroll) {
-                    activeSpecialTab = createTab(`specialAction_${key}`, app.tabGroups.sheet, label);
-                    activeSpecialTabs = [activeSpecialTab];
-                } else if (isXeledonRelevant) {
-                    const built = buildXeledonTabEntries(xeledonOptions, app.tabGroups.sheet);
-                    xeledonTabs = built.xeledonTabs;
-                    activeSpecialTabs = built.list;
-                }
-            }
-
-            specialSchips.push(...DSA5GodsMenuConfig.buildSchipDots(sData.value, sData.current || 0, (isFull) => ({
-                key,
-                tooltip: label,
-                imgStyle,
-                isRelevant: isRelevant && isFull,
-                isSelected: app.selectedPool === 'special' && app.selectedSpecialKey === key,
-                isGod,
-            })));
-        }
-    }
+    const groupSchips = DSA5GodsMenuConfig.buildSchipDots(grpMax || grpCur, grpCur, () => ({ tooltip: groupTooltip }));
 
     const masterSetting = game.user.isGM ? DSA5GodsMenuConfig.getSchipSetting('masterschips') : { current: 0, max: 0 };
     const hasMaster = masterSetting.max > 0;
@@ -500,59 +605,55 @@ export async function buildUnifiedFateContext(app, baseContext) {
         tooltip: _loc('GodsMenu.masterFatePointsTooltip'),
     });
 
-    const masterTabsDef = {};
-    const isPC = app.dsaActor.hasPlayerOwner;
-    const hasD6Damage = damageDice.some((d) => d.faces === 6);
-
-    if (isPC && hasDamageRoll && hasD6Damage && damageRevealed) {
-        masterTabsDef.beistand = createTab('beistand', app.tabGroups.sheet);
-    }
-    if (!isPC && (isAttack || isRange) && hasDamageRoll && !data.fieserSchadenUsed && !damageRevealed) {
-        masterTabsDef.fieser = createTab('fieser', app.tabGroups.sheet);
-    }
-
-    const isSuccess = successLevel > 0 || postData.success;
-    const isCrit = successLevel > 2 || postData.critical;
-    const failCost = isCrit ? 3 : 2;
-    if (game.user.isGM && isPC && (isAttack || isRange) && isSuccess && !MAGIC_TYPES.has(type) && masterSetting.current >= failCost) {
-        masterTabsDef.gescheitert = createTab('gescheitert', app.tabGroups.sheet);
-    }
-
-    if (hasD20Roll && !data.meisterSchicksalUsed) {
-        masterTabsDef.meisterschicksal = createTab('meisterschicksal', app.tabGroups.sheet);
-    }
-    if (isRegen && masterRegenDice.length && !data.meisterRegenUsed) {
-        masterTabsDef.meisterRegen = createTab('meisterRegen', app.tabGroups.sheet);
-    }
-    if (Object.keys(masterTabsDef).length === 0) {
-        masterTabsDef.masterPlaceholder = createTab('masterPlaceholder', app.tabGroups.sheet);
-    }
-
     const partyUuid = game.settings.get('dsa5', 'primaryParty');
     const groupActor = (partyUuid ? fromUuidSync(partyUuid) : null) || game.actors.find((a) => a.type === 'group');
     const isGroupMember = Object.values(groupActor?.system?.members ?? {}).some((member) => member.uuid === app.dsaActor.uuid);
 
+    const specialPointsObj = foundry.utils.getProperty(app.dsaActor, 'flags.dsa5.specialPoints');
     const hasPersonal = personalSchips.length > 0;
     const hasGroupSchips = groupSchips.length > 0 && isGroupMember;
-    const hasSpecialSchips = specialSchips.length > 0;
+    const hasSpecialSchips = !!specialPointsObj && Object.values(specialPointsObj).some((s) => (s?.value || 0) > 0);
 
     const poolAvailable = { personal: hasPersonal, group: hasGroupSchips, special: hasSpecialSchips, master: hasMaster };
     if (!poolAvailable[app.selectedPool]) {
         app.selectedPool = ['personal', 'group', 'special', 'master'].find((pool) => poolAvailable[pool]) ?? app.selectedPool;
     }
 
+    const xeledonOptions = hasRealMessage ? getAvailableXeledonOptions(app.message, { isSpeakerOwner: true }) : [];
+    const autoCritKey = hasRealMessage ? getAvailableAutoCritKey(app.dsaActor, app.message) : null;
+
+    if (autoCritKey && app.selectedPool !== 'master') {
+        if ((Object.keys(tabsDef).length === 0 && (app.selectedPool !== 'special' || !app.selectedSpecialKey))
+            || (app.selectedPool === 'special' && !app.selectedSpecialKey)) {
+            app.selectedPool = 'special';
+            app.selectedSpecialKey = autoCritKey;
+            app.tabGroups.sheet = `specialAction_${autoCritKey}`;
+        }
+    }
+
+    let { specialSchips, activeSpecialTab, autoCritTab, activeSpecialTabs, xeledonTabs, hasGodChips, hasDemonChips } =
+        buildSpecialSchipContext(app, data, specialPointsObj, { rollName, autoCritKey, xeledonOptions });
+
+    const { masterTabsDef, isCrit, failCost } = buildMasterTabs(app, data, {
+        isAttack, isRange, isRegen, hasD20Roll, hasDamageRoll, damageDice, damageRevealed, masterRegenDice,
+        masterCurrent: masterSetting.current,
+    });
+
     if (app.selectedPool === 'master') {
         for (const key in tabsDef) delete tabsDef[key];
         Object.assign(tabsDef, masterTabsDef);
         if (!tabsDef[app.tabGroups.sheet]) activateFirstTab(app, tabsDef);
         activeSpecialTab = null;
+        autoCritTab = null;
         activeSpecialTabs = [];
         xeledonTabs = {};
-    } else if (
-        !activeSpecialTabs.some((t) => t.id === app.tabGroups.sheet)
-        && (isSpecialSubTab || MASTER_TAB_IDS.has(app.tabGroups.sheet))
-    ) {
-        activateFirstTab(app, tabsDef);
+    } else if (!tabsDef[app.tabGroups.sheet] && !activeSpecialTabs.some((t) => t.id === app.tabGroups.sheet)) {
+        if (Object.keys(tabsDef).length) {
+            activateFirstTab(app, tabsDef);
+        } else if (activeSpecialTabs.length) {
+            app.tabGroups.sheet = activeSpecialTabs[0].id;
+            activeSpecialTabs[0].cssClass = 'active';
+        }
     }
 
     if (Object.keys(tabsDef).length === 0 && !activeSpecialTabs.length) {
@@ -607,13 +708,14 @@ export async function buildUnifiedFateContext(app, baseContext) {
         tabs: tabsDef,
         regenBlessingTabs: [],
         activeSpecialTab,
+        autoCritTab,
         activeSpecialTabs,
         xeledonTabs,
         dice,
         damageDice,
         masterRegenDice,
-        actorImg: app.dsaActor.img,
-        groupImg: groupActor?.img,
+        actorImg: app.dsaActor.img || FALLBACK_AVATAR,
+        groupImg: groupActor?.img || FALLBACK_AVATAR,
         specialImg: dynamicSpecialImg,
         masterImg: DSA5GodsMenuConfig.chipIcon('Mask'),
         activeTab: app.tabGroups.sheet,
