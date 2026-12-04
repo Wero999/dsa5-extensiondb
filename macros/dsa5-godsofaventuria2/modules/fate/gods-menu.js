@@ -16,35 +16,34 @@ const DEMONS_CATALOG = DSA5GodsMenuConfig.demonListNames.map((id) => ({
 }));
 
 export default class GodsMenu extends HandlebarsApplicationMixin(ApplicationV2) {
+    static SOCKET = DSA5GodsMenuConfig.SOCKET;
     static MASTER_ID = 'dsa-gods-menu';
     static PLAYER_ID = 'dsa-gods-menu-player';
     static playerSession = null;
 
     static {
-        DSA5GodsMenuConfig.registerSocketHandler('openSchipCatalog', (data) => {
-            if (!game.user.isGM) GodsMenu.openPlayer(data.mode);
-        });
-        DSA5GodsMenuConfig.registerSocketHandler('closeSchipCatalog', () => {
-            if (game.user.isGM) return;
-            GodsMenu.playerSession = null;
-            foundry.applications.instances.get(GodsMenu.PLAYER_ID)?.close();
-        });
+        DSA5GodsMenuConfig.registerSocketHandler('openSchipCatalog', (data) => GodsMenu.onSocket(data));
+        DSA5GodsMenuConfig.registerSocketHandler('closeSchipCatalog', (data) => GodsMenu.onSocket(data));
     }
 
     #onActorUpdate = (actor) => {
-        if (this.rendered && actor.id === this.actor?.id) this.render();
+        if (!this.rendered) return;
+        if (actor.id === this.actor?.id || actor.id === this.groupActor?.id) this.render();
     };
 
     constructor(options = {}) {
-        const requestedMode = options.mode ?? 'master';
+        const { groupActor = null, ...appOptions } = options;
+        const requestedMode = appOptions.mode ?? 'master';
         const isPlayerSession = requestedMode === 'view' || requestedMode === 'pick';
         super({
-            ...options,
+            ...appOptions,
             id: isPlayerSession ? GodsMenu.PLAYER_ID : GodsMenu.MASTER_ID,
         });
         this.mode = GodsMenu.resolveMode(requestedMode);
         this.actor = null;
+        this.trackedId = null;
         this.selectedItem = null;
+        this.groupActor = groupActor;
         if (this.mode !== 'master') this.tabGroups.sheet = 'gods';
     }
 
@@ -101,10 +100,11 @@ export default class GodsMenu extends HandlebarsApplicationMixin(ApplicationV2) 
 
     static _onOpenChar() { this.actor?.sheet.render(true); }
 
-    static #quickSelectActor(ev, target) {
+    static #quickSelectActor(_ev, target) {
         if (!this.canSwitchActor) return;
         const actor = game.actors.get(target.dataset.actorId);
         if (actor) {
+            this.trackedId = actor.id;
             this.actor = actor;
             this.render(true);
         }
@@ -113,10 +113,11 @@ export default class GodsMenu extends HandlebarsApplicationMixin(ApplicationV2) 
     static #unselectActor() {
         if (!this.canSwitchActor) return;
         this.actor = null;
+        this.trackedId = null;
         this.render(true);
     }
 
-    static async _onSchipUpdate(ev, target) {
+    static async _onSchipUpdate(_ev, target) {
         if (!this.canEditSchips) return;
         if (!this.actor) {
             ui.notifications.error(_loc('DSAError.noActorSelected'));
@@ -129,7 +130,7 @@ export default class GodsMenu extends HandlebarsApplicationMixin(ApplicationV2) 
         this.render(true);
     }
 
-    static async _onSpecialSchipUpdate(ev, target) {
+    static async _onSpecialSchipUpdate(_ev, target) {
         if (!this.canEditSchips) return;
         if (!this.actor) {
             ui.notifications.error(_loc('DSAError.noActorSelected'));
@@ -175,14 +176,32 @@ export default class GodsMenu extends HandlebarsApplicationMixin(ApplicationV2) 
     static broadcastToPlayers(mode) {
         if (!game.user.isGM) return;
         if (mode !== 'view' && mode !== 'pick') return;
-        game.socket.emit(DSA5GodsMenuConfig.SOCKET, { type: 'openSchipCatalog', mode });
+        game.socket.emit(GodsMenu.SOCKET, { type: 'openSchipCatalog', mode });
         ui.notifications.info(_loc(mode === 'pick' ? 'GodsMenu.PlayersNotifiedPick' : 'GodsMenu.PlayersNotifiedShow'));
     }
 
     static closePlayerWindows() {
         if (!game.user.isGM) return;
-        game.socket.emit(DSA5GodsMenuConfig.SOCKET, { type: 'closeSchipCatalog' });
+        game.socket.emit(GodsMenu.SOCKET, { type: 'closeSchipCatalog' });
         ui.notifications.info(_loc('GodsMenu.PlayersClosed'));
+    }
+
+    static openFromGroup(groupActor = null) {
+        const existing = foundry.applications.instances.get(GodsMenu.MASTER_ID);
+        if (existing) {
+            const previousId = existing.groupActor?.id;
+            existing.groupActor = groupActor ?? null;
+            if (previousId !== existing.groupActor?.id) {
+                existing.actor = null;
+                existing.trackedId = null;
+            }
+            existing.render(true);
+            existing.bringToFront();
+            return existing;
+        }
+        const app = new GodsMenu({ groupActor });
+        app.render(true);
+        return app;
     }
 
     static openPlayer(mode) {
@@ -199,7 +218,22 @@ export default class GodsMenu extends HandlebarsApplicationMixin(ApplicationV2) 
         new GodsMenu({ mode }).render(true);
     }
 
-    static _onOpenDetail(ev, target) {
+    static onSocket(data) {
+        if (!data?.type || game.user.isGM) return;
+
+        if (data.type === 'openSchipCatalog') {
+            GodsMenu.openPlayer(data.mode);
+        } else if (data.type === 'closeSchipCatalog') {
+            GodsMenu.playerSession = null;
+            foundry.applications.instances.get(GodsMenu.PLAYER_ID)?.close();
+        }
+    }
+
+    static registerSocket() {
+        DSA5GodsMenuConfig.initSocket();
+    }
+
+    static _onOpenDetail(_ev, target) {
         this.selectedItem = {
             id: target.dataset.id,
             icon: target.dataset.icon,
@@ -242,23 +276,45 @@ export default class GodsMenu extends HandlebarsApplicationMixin(ApplicationV2) 
         return super._onClose(options);
     }
 
-    async getAvailableActors() {
-        const trackedActors = game.settings.get('dsa5', 'trackedActors') || {};
+    static getGroupMemberActors(groupActor = null) {
+        return groupActor?.system?.actors?.size ? [...groupActor.system.actors] : [];
+    }
+
+    static getTrackedActors() {
+        const tracked = game.settings.get('dsa5', 'trackedActors') || {};
+        if (!tracked.actors?.length) return [];
+        return game.actors
+            .filter((actor) => tracked.actors.includes(actor.id))
+            .sort((a, b) => tracked.actors.indexOf(a.id) - tracked.actors.indexOf(b.id));
+    }
+
+    getAvailableActors() {
+        const groupMembers = GodsMenu.getGroupMemberActors(this.groupActor);
+        const tracked = GodsMenu.getTrackedActors();
         let actors;
-        if (trackedActors.actors?.length > 0) {
-            actors = game.actors.filter((x) => trackedActors.actors.includes(x.id))
-                .sort((a, b) => trackedActors.actors.indexOf(a.id) - trackedActors.actors.indexOf(b.id));
+        if (groupMembers.length) {
+            const seen = new Set(groupMembers.map((actor) => actor.id));
+            actors = [...groupMembers, ...tracked.filter((actor) => !seen.has(actor.id))];
+        } else if (tracked.length) {
+            actors = tracked;
         } else {
-            actors = game.actors.filter((x) => x.hasPlayerOwner);
+            actors = game.actors.filter((actor) => actor.hasPlayerOwner);
         }
-        if (!game.user.isGM) actors = actors.filter((a) => a.isOwner);
-        else if (!actors.length) actors = game.actors.filter((a) => a.type === 'character');
+        if (!game.user.isGM) actors = actors.filter((actor) => actor.isOwner);
+        else if (!actors.length) actors = game.actors.filter((actor) => actor.type === 'character');
         return actors;
     }
 
     async _prepareContext(_options) {
         const data = await super._prepareContext(_options);
-        const availableActors = await this.getAvailableActors();
+
+        if (this.groupActor && !game.actors.has(this.groupActor.id)) this.groupActor = null;
+        if (this.actor && !game.actors.has(this.actor.id)) {
+            this.actor = null;
+            this.trackedId = null;
+        }
+
+        const availableActors = this.getAvailableActors();
 
         if ((this.mode === 'pick' || this.mode === 'view' || !game.user.isGM) && !this.actor) {
             this.actor = availableActors.length === 1 ? availableActors[0] : game.user.character;
@@ -278,7 +334,7 @@ export default class GodsMenu extends HandlebarsApplicationMixin(ApplicationV2) 
                 const total = sData?.value || 0;
                 if (total <= 0) continue;
 
-                const imgStyle = `background-image: url('${DSA5GodsMenuConfig.chipIcon(key)}');`;
+                const imgStyle = DSA5GodsMenuConfig.chipStyle(key);
                 const dots = DSA5GodsMenuConfig.buildSchipDots(total, sData.current || 0, (_isFull, _i, css) => ({
                     cssClass: `${css} gods-schip`,
                     imgStyle,
