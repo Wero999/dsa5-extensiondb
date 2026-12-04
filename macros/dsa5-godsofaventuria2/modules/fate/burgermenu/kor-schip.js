@@ -27,7 +27,5 @@ registerSchipBurgerMenu({
             selected: true,
             source,
         });
-
-        rule.getSituationalModifiersWidget(dialog)?.dispatchChange();
     },
 });
