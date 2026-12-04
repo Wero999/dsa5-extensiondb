@@ -1,5 +1,5 @@
 import { registerSchipBurgerMenu } from './base-schip-menu.js';
-import { prepareDemonConditionRemovals, applyDemonConditionRemovals } from '../fate-effects.js';
+import { prepareDemonConditionRemovals, formatDemonConditionRemovalsHtml, applyDemonConditionRemovals } from '../fate-effects.js';
 
 const EXCLUDED_TYPES = new Set([
     'liturgy',
@@ -24,40 +24,25 @@ registerSchipBurgerMenu({
         if (!prepared) return null;
 
         const fearedEffect = actor.hasCondition('feared');
-        const fearedLevel = fearedEffect
-            ? (fearedEffect.system?.condition?.value || fearedEffect.getFlag('dsa5', 'value') || 1)
-            : 0;
-
         return {
             ...prepared,
-            fearedLevel,
-            fearedName: fearedEffect?.name || _loc('CONDITION.feared'),
+            fearedName: fearedEffect?.name || null,
         };
     },
-    getRollDetails: (_dialogState, prepared) => {
-        const lines = [`<p>${_loc('GodsMenu.BlakharazSchipNameBonus')}</p>`];
-        if (prepared?.fearedLevel > 0) {
-            lines.push(`<p>${_loc('GodsMenu.BlakharazSchipRemovedFear', {
-                name: foundry.utils.escapeHTML(prepared.fearedName),
-                amount: prepared.fearedLevel,
-            })}</p>`);
-        }
-        return lines.join('');
+    getRollDetails: ({ actor }, prepared) => {
+        const removedHtml = formatDemonConditionRemovalsHtml(actor, prepared?.conditionsToRemove, prepared?.manualReductions);
+        return `<p>${_loc('GodsMenu.BlakharazSchipNameBonus')}</p>${removedHtml}`;
     },
     onExecuted: async (_rule, { actor }, prepared) => {
         if (!prepared) return;
         await applyDemonConditionRemovals(actor, prepared.conditionsToRemove, prepared.manualReductions);
     },
     apply: (rule, { dialog }, prepared) => {
-        if (prepared?.fearedLevel > 0) {
-            const widget = rule.getSituationalModifiersWidget(dialog);
-            if (typeof widget?.getModifiers === 'function' && typeof widget?.setModifiers === 'function') {
-                const fearLabel = prepared.fearedName;
-                const filtered = widget.getModifiers().filter(
-                    (m) => m.name !== fearLabel && m.source !== fearLabel,
-                );
-                widget.setModifiers(filtered);
-            }
+        if (prepared?.fearedName) {
+            const fearLabels = new Set([prepared.fearedName, _loc('CONDITION.feared')]);
+            rule.getSituationalModifiersWidget(dialog)?.removeModifier?.(
+                (mod) => fearLabels.has(mod.name) || fearLabels.has(mod.source),
+            );
         }
 
         rule.upsertModifier(dialog, {
@@ -66,7 +51,5 @@ registerSchipBurgerMenu({
             selected: true,
             source: _loc('GodsMenu.BlakharazSchipSource'),
         });
-
-        rule.getSituationalModifiersWidget(dialog)?.dispatchChange();
     },
 });
