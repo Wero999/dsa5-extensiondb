@@ -4,6 +4,7 @@ import { FateRolls } from './dsa5-api.js';
 const { renderTemplate } = foundry.applications.handlebars;
 
 const MASTER_SCHIP_SPENT_QUERY = `${DSA5GodsMenuConfig.MODULE_ID}.notifyHeroSchipSpent`;
+const DELTA_FLAG_KEY = 'masterAutoDelta';
 
 const evaluatedRollOutcomes = new Map();
 let adjustmentQueue = Promise.resolve();
@@ -87,13 +88,17 @@ function evaluateRollOutcome(message) {
     const actor = ChatMessage.getSpeakerActor(message.speaker);
     if (!actor?.hasPlayerOwner) return null;
 
-    const type = preData.source?.type;
-    if ((postData.rollType || type) === 'regenerate') return null;
+    if (DSA5GodsMenuConfig.isRegenerationRoll(data)) return null;
 
+    const type = preData.source?.type;
     const successLevel = Number(postData.successLevel) || 0;
 
     if (DSA5GodsMenuConfig.isCombatRoll(preData)) {
-        if (successLevel >= 3) return { delta: 1, reason: _loc('GodsMenu.MasterAuto.CombatCrit', { name: actor.name }) };
+        if (successLevel >= 3) {
+            return preData.forcedCrit
+                ? { delta: 0, reason: '' }
+                : { delta: 1, reason: _loc('GodsMenu.MasterAuto.CombatCrit', { name: actor.name }) };
+        }
         if (successLevel <= -3) return { delta: -1, reason: _loc('GodsMenu.MasterAuto.CombatFumble', { name: actor.name }) };
         return { delta: 0, reason: '' };
     }
@@ -107,17 +112,31 @@ function evaluateRollOutcome(message) {
     return { delta: 0, reason: '' };
 }
 
-function handleRollMessage(message, isUpdate = false) {
+function getPreviousDelta(message) {
+    if (evaluatedRollOutcomes.has(message.id)) return evaluatedRollOutcomes.get(message.id);
+    const persisted = message.getFlag(DSA5GodsMenuConfig.MODULE_ID, DELTA_FLAG_KEY);
+    return Number.isFinite(persisted) ? persisted : 0;
+}
+
+function persistDelta(message, delta) {
+    evaluatedRollOutcomes.set(message.id, delta);
+    message.setFlag(DSA5GodsMenuConfig.MODULE_ID, DELTA_FLAG_KEY, delta).catch(() => {});
+}
+
+function handleRollMessage(message) {
     if (!game.users.activeGM?.isSelf) return;
 
     const outcome = evaluateRollOutcome(message);
     if (!outcome) return;
 
-    const prevDelta = evaluatedRollOutcomes.get(message.id) ?? 0;
-    evaluatedRollOutcomes.set(message.id, outcome.delta);
+    const prevDelta = getPreviousDelta(message);
+    if (outcome.delta === prevDelta) {
+        evaluatedRollOutcomes.set(message.id, outcome.delta);
+        return;
+    }
 
+    persistDelta(message, outcome.delta);
     if (outcome.delta === 0) return;
-    if (isUpdate && outcome.delta === prevDelta) return;
 
     queueMasterSchipAdjustment(outcome.delta, outcome.reason);
 }
@@ -126,11 +145,11 @@ Hooks.once('init', () => {
     CONFIG.queries[MASTER_SCHIP_SPENT_QUERY] = handleHeroSchipSpent;
 });
 
-Hooks.on('createChatMessage', (message) => handleRollMessage(message, false));
+Hooks.on('createChatMessage', (message) => handleRollMessage(message));
 
 Hooks.on('updateChatMessage', (message, changes) => {
     if (!foundry.utils.hasProperty(changes, 'flags.data.postData')) return;
-    handleRollMessage(message, true);
+    handleRollMessage(message);
 });
 
 Hooks.on('deleteChatMessage', (message) => evaluatedRollOutcomes.delete(message.id));
